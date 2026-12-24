@@ -168,8 +168,8 @@ class AdminManagementTest extends TestCase
         $this->assertSame(1, $vipType->fresh()->sold);
         $this->assertSame(0, $standardType->fresh()->sold);
 
-        // Paid order transitioned to REFUNDED and notified via email; already-cancelled preserved
-        $this->assertSame(OrderStatus::REFUNDED, $paidOrder->fresh()->status);
+        // The payment remains recorded until manual confirmation.
+        $this->assertSame(OrderStatus::PAID, $paidOrder->fresh()->status);
         $this->assertSame(OrderStatus::CANCELLED, $alreadyCancelledOrder->fresh()->status);
         Mail::assertSent(EventCancelledMail::class);
 

@@ -34,16 +34,18 @@
                 </button>
             </form>
         @elseif ($order->isPaid() && $validTicketsCount > 0)
-            <form method="POST" action="{{ route('admin.orders.refund', $order->order_code) }}" onsubmit="const r = prompt('Nhập lý do hoàn tiền đơn hàng ({{ $usedTicketsCount > 0 ? "hoàn tiền một phần cho {$validTicketsCount} vé chưa dùng, giữ nguyên {$usedTicketsCount} vé đã check-in" : "hoàn tiền toàn phần và hủy {$validTicketsCount} vé" }}):', 'Hoàn tiền theo yêu cầu hỗ trợ khách hàng.'); if (r === null) return false; this.querySelector('[name=refund_reason]').value = r; return true;">
+            <form method="POST" action="{{ route('admin.orders.refund', $order->order_code) }}" onsubmit="const r = prompt('Hủy vé ngay và tạo khoản chờ hoàn. Nhập lý do ({{ $usedTicketsCount > 0 ? "hoàn tiền một phần cho {$validTicketsCount} vé chưa dùng, giữ nguyên {$usedTicketsCount} vé đã check-in" : "hoàn tiền toàn phần và hủy {$validTicketsCount} vé" }}):', 'Hoàn tiền theo yêu cầu hỗ trợ khách hàng.'); if (r === null) return false; this.querySelector('[name=refund_reason]').value = r; return true;">
                 @csrf
                 <input type="hidden" name="refund_reason" value="">
                 <button type="submit" class="btn btn-warning text-dark btn-sm fw-semibold">
-                    <i class="bi bi-arrow-counterclockwise me-1"></i> {{ $usedTicketsCount > 0 ? "Hoàn Tiền Phần Vé Chưa Dùng ({$validTicketsCount} vé)" : 'Hoàn Tiền Toàn Bộ Đơn' }}
+                    <i class="bi bi-arrow-counterclockwise me-1"></i> {{ $usedTicketsCount > 0 ? "Hủy vé chưa dùng, lập khoản chờ hoàn ({$validTicketsCount} vé)" : 'Hủy vé và lập khoản chờ hoàn' }}
                 </button>
             </form>
         @endif
     </div>
 </div>
+
+@include('partials.refunds', ['manageRefunds' => true])
 
 <div class="row g-4 mb-4">
     <!-- Customer & Payment Details -->
@@ -206,7 +208,7 @@
                                 @elseif ($ticket->isValid() && $order->isPaid())
                                     <div class="mt-2 pt-2 border-top d-flex justify-content-between align-items-center gap-2">
                                         <small class="text-success"><i class="bi bi-qr-code me-1"></i>Chưa sử dụng</small>
-                                        <form method="POST" action="{{ route('admin.tickets.cancel', $ticket) }}" onsubmit="const r = prompt('Nhập lý do hủy vé {{ $ticket->ticket_code }} (vô hiệu hóa mã QR & hoàn tiền vé nếu đủ điều kiện):', 'Hủy vé theo yêu cầu của khách hàng.'); if (r === null) return false; this.querySelector('[name=cancel_reason]').value = r; return true;">
+                                        <form method="POST" action="{{ route('admin.tickets.cancel', $ticket) }}" onsubmit="const r = prompt('Nhập lý do hủy vé {{ $ticket->ticket_code }} (vô hiệu hóa QR và chờ hoàn tiền nếu đủ điều kiện):', 'Hủy vé theo yêu cầu của khách hàng.'); if (r === null) return false; this.querySelector('[name=cancel_reason]').value = r; return true;">
                                             @csrf
                                             <input type="hidden" name="cancel_reason" value="">
                                             <button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2">

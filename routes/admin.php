@@ -44,6 +44,7 @@ Route::prefix('admin')
         Route::post('ticket-types/{ticket_type}/reopen-sale', [TicketTypeController::class, 'reopenSale'])->name('ticket-types.reopen-sale');
 
         // Orders & Tickets Management
+        Route::post('refunds/{refund}/process', [OrderController::class, 'processRefund'])->name('refunds.process');
         Route::get('orders', [OrderController::class, 'index'])->name('orders.index');
         Route::get('orders/{order:order_code}', [OrderController::class, 'show'])->name('orders.show');
         Route::post('orders/{order:order_code}/cancel', [OrderController::class, 'cancel'])->name('orders.cancel');

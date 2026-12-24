@@ -154,7 +154,7 @@
                                         @endif
 
                                         @can('cancel', $event)
-                                            <form method="POST" action="{{ route('admin.events.cancel', $event) }}" class="d-inline" onsubmit="return confirm('CẢNH BÁO: Hủy sự kiện sẽ tự động hủy các đơn chờ thanh toán, hoàn tiền các đơn đã thanh toán và vô hiệu hóa toàn bộ vé chưa sử dụng. Bạn có chắc chắn muốn HỦY sự kiện này không?');">
+                                            <form method="POST" action="{{ route('admin.events.cancel', $event) }}" class="d-inline" onsubmit="return confirm('CẢNH BÁO: Hủy sự kiện sẽ tự động hủy các đơn chờ thanh toán, tạo khoản chờ hoàn cho vé có phí chưa dùng và vô hiệu hóa toàn bộ vé chưa sử dụng. Bạn có chắc chắn muốn HỦY sự kiện này không?');">
                                                 @csrf
                                                 <button type="submit" class="btn btn-sm btn-outline-danger" title="Hủy sự kiện">
                                                     <i class="bi bi-slash-circle"></i>

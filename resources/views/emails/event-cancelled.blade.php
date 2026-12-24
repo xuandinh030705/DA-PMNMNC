@@ -13,7 +13,7 @@
         <div style="background: #dc2626; color: #ffffff; padding: 24px; text-align: center;">
             <h1 style="margin: 0 0 6px 0; font-size: 22px;">THÔNG BÁO HỦY SỰ KIỆN</h1>
             <p style="margin: 0; font-size: 14px; opacity: 0.9;">
-                {{ $isFreeOrder ? "Đơn đăng ký vé miễn phí #{$order->order_code} đã được hủy hiệu lực" : "Đơn hàng #{$order->order_code} đã được chuyển sang trạng thái Hoàn tiền" }}
+                {{ $isFreeOrder ? "Đơn đăng ký vé miễn phí #{$order->order_code} đã được hủy hiệu lực" : "Đơn hàng #{$order->order_code} bị ảnh hưởng bởi việc hủy sự kiện" }}
             </p>
         </div>
         <div style="padding: 24px; line-height: 1.6; font-size: 14px;">
@@ -22,7 +22,8 @@
             <div style="background: #fef2f2; border-left: 4px solid #dc2626; padding: 12px 16px; margin: 16px 0; border-radius: 4px;">
                 <strong>Mã đơn hàng:</strong> {{ $order->order_code }}<br>
                 @if (! $isFreeOrder)
-                    <strong>Số tiền hoàn trả:</strong> {{ number_format((int) $order->refunded_amount > 0 ? $order->refunded_amount : $order->total_amount, 0, ',', '.') }} đ<br>
+                    <strong>Chờ hoàn thủ công:</strong> {{ number_format($order->refunds()->where('status', 'pending')->sum('amount'), 0, ',', '.') }} đ<br>
+                    Vui lòng liên hệ {{ config('mail.support_address') }} kèm mã đơn và mã vé. Giao dịch chỉ được mô phỏng.<br>
                 @endif
                 <strong>Trạng thái đơn hàng:</strong> {{ $order->statusLabel() }}
             </div>

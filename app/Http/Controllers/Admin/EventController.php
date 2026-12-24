@@ -14,6 +14,7 @@ use App\Models\OrderItem;
 use App\Models\Ticket;
 use App\Models\TicketType;
 use App\Models\Venue;
+use App\Services\OrderService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -175,7 +176,7 @@ class EventController extends Controller
     /**
      * Cancel an event and cascade updates to pending orders, paid orders (refunded), and valid tickets.
      */
-    public function cancel(Request $request, Event $event): RedirectResponse
+    public function cancel(Request $request, Event $event, OrderService $orderService): RedirectResponse
     {
         $this->authorize('cancel', $event);
 
@@ -194,7 +195,7 @@ class EventController extends Controller
         $refundedOrders = collect();
 
         /** @var array{already_cancelled: bool, ended: bool, cancelled_orders: int, refunded_orders: int, cancelled_tickets: int} $summary */
-        $summary = DB::transaction(function () use ($event, $adminId, $reason, &$refundedOrders): array {
+        $summary = DB::transaction(function () use ($orderService, $event, $adminId, $reason, &$refundedOrders): array {
             /** @var Event $lockedEvent */
             $lockedEvent = Event::where('id', $event->id)
                 ->lockForUpdate()
@@ -262,17 +263,13 @@ class EventController extends Controller
                 ->lockForUpdate()
                 ->get();
 
-            $refundByOrderId = [];
+            $ticketsByOrder = $validTickets->groupBy(fn (Ticket $ticket) => $ticket->orderItem->order_id);
             foreach ($validTickets as $validTicket) {
                 $typeId = $validTicket->orderItem?->ticket_type_id;
                 if ($typeId !== null) {
                     $restoreByTicketType[$typeId] = ($restoreByTicketType[$typeId] ?? 0) + 1;
                 }
 
-                $orderId = $validTicket->orderItem?->order_id;
-                if ($orderId !== null) {
-                    $refundByOrderId[$orderId] = ($refundByOrderId[$orderId] ?? 0) + max(0, (int) ($validTicket->orderItem?->unit_price ?? 0));
-                }
             }
 
             $now = now();
@@ -298,17 +295,9 @@ class EventController extends Controller
 
             $refundedCount = 0;
             foreach ($paidOrders as $paidOrder) {
-                $isFree = ((int) $paidOrder->total_amount) === 0 || $paidOrder->payment_method === 'free';
-                $orderRefund = $isFree ? 0 : min((int) ($refundByOrderId[$paidOrder->id] ?? 0), $paidOrder->refundableAmount());
-
-                $paidOrder->status = $isFree ? OrderStatus::CANCELLED : OrderStatus::REFUNDED;
-                if (! $isFree) {
-                    $paidOrder->refunded_amount = (int) $paidOrder->refunded_amount + $orderRefund;
-                    $paidOrder->refunded_at = $now;
-                    $paidOrder->refund_reason = $reason;
+                if ($orderService->queueRefunds($paidOrder, $ticketsByOrder->get($paidOrder->id, []), $reason) > 0) {
                     $refundedCount++;
                 }
-                $paidOrder->save();
             }
 
             $refundedOrders = $paidOrders;
@@ -365,7 +354,7 @@ class EventController extends Controller
         }
 
         if ($summary['refunded_orders'] > 0) {
-            $details[] = "đã chuyển hoàn tiền & thông báo cho {$summary['refunded_orders']} đơn đã thanh toán";
+            $details[] = "đã tạo yêu cầu chờ hoàn cho {$summary['refunded_orders']} đơn đã thanh toán";
         }
 
         if ($summary['cancelled_tickets'] > 0) {

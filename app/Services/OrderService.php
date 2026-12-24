@@ -8,6 +8,7 @@ use App\Exceptions\BusinessException;
 use App\Models\Event;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\Refund;
 use App\Models\Ticket;
 use App\Models\TicketType;
 use App\Models\User;
@@ -328,6 +329,9 @@ class OrderService
             $lockedTicketType = TicketType::where('id', $ticketType->id)->lockForUpdate()->firstOrFail();
 
             $now = now();
+            if ($lockedTicketType->event?->hasEnded()) {
+                throw new BusinessException('Không thể hủy vé của sự kiện đã kết thúc.');
+            }
 
             $lockedTicket->status = TicketStatus::CANCELLED;
             $lockedTicket->qr_payload = null;
@@ -340,30 +344,7 @@ class OrderService
             $lockedTicketType->sold = max(0, $lockedTicketType->sold - 1);
             $lockedTicketType->save();
 
-            $isFreeOrder = ((int) $lockedOrder->total_amount) === 0 || $lockedOrder->payment_method === 'free';
-            $eventEnded = $lockedTicketType->event?->hasEnded() ?? false;
-            $unitPrice = max(0, (int) $orderItem->unit_price);
-            $refundAmount = ($isFreeOrder || $eventEnded) ? 0 : min($unitPrice, $lockedOrder->refundableAmount());
-
-            if ($refundAmount > 0) {
-                $lockedOrder->refunded_amount = (int) $lockedOrder->refunded_amount + $refundAmount;
-                $lockedOrder->refunded_at = $now;
-                $lockedOrder->refund_reason = $cleanReason;
-            }
-
-            $hasRemainingNonCancelledTickets = Ticket::whereHas('orderItem', fn ($query) => $query->where('order_id', $lockedOrder->id))
-                ->where('status', '!=', TicketStatus::CANCELLED)
-                ->exists();
-
-            if (! $hasRemainingNonCancelledTickets) {
-                $lockedOrder->status = $isFreeOrder ? OrderStatus::CANCELLED : OrderStatus::REFUNDED;
-                if (! $isFreeOrder && $lockedOrder->refunded_at === null) {
-                    $lockedOrder->refunded_at = $now;
-                    $lockedOrder->refund_reason = $cleanReason;
-                }
-            }
-
-            $lockedOrder->save();
+            $refundAmount = $this->queueRefunds($lockedOrder, [$lockedTicket], $cleanReason);
 
             return [
                 'ticket' => $lockedTicket,
@@ -374,7 +355,7 @@ class OrderService
     }
 
     /**
-     * Refund all unused (VALID) tickets of a paid order (full refund if no USED tickets, partial refund if some tickets were USED).
+     * Cancel unused tickets and queue eligible amounts for manual processing.
      *
      * @return array{order: Order, cancelled_tickets: int, used_tickets: int, refund_amount: int}
      *
@@ -424,14 +405,12 @@ class OrderService
 
             $now = now();
             $restoreByTicketType = [];
-            $rawRefund = 0;
 
             foreach ($validTickets as $validTicket) {
                 $typeId = $validTicket->orderItem?->ticket_type_id;
                 if ($typeId !== null) {
                     $restoreByTicketType[$typeId] = ($restoreByTicketType[$typeId] ?? 0) + 1;
                 }
-                $rawRefund += max(0, (int) ($validTicket->orderItem?->unit_price ?? 0));
 
                 $validTicket->status = TicketStatus::CANCELLED;
                 $validTicket->qr_payload = null;
@@ -461,24 +440,7 @@ class OrderService
                 }
             }
 
-            $isFreeOrder = ((int) $lockedOrder->total_amount) === 0 || $lockedOrder->payment_method === 'free';
-            $refundAmount = $isFreeOrder ? 0 : min($rawRefund, $lockedOrder->refundableAmount());
-
-            if ($refundAmount > 0) {
-                $lockedOrder->refunded_amount = (int) $lockedOrder->refunded_amount + $refundAmount;
-                $lockedOrder->refunded_at = $now;
-                $lockedOrder->refund_reason = $cleanReason;
-            }
-
-            if ($usedCount === 0) {
-                $lockedOrder->status = $isFreeOrder ? OrderStatus::CANCELLED : OrderStatus::REFUNDED;
-                if (! $isFreeOrder && $lockedOrder->refunded_at === null) {
-                    $lockedOrder->refunded_at = $now;
-                    $lockedOrder->refund_reason = $cleanReason;
-                }
-            }
-
-            $lockedOrder->save();
+            $refundAmount = $this->queueRefunds($lockedOrder, $validTickets, $cleanReason);
 
             return [
                 'order' => $lockedOrder,
@@ -487,6 +449,69 @@ class OrderService
                 'refund_amount' => $refundAmount,
             ];
         });
+    }
+
+    /**
+     * Call inside the cancellation transaction with the order and tickets locked.
+     *
+     * @param  iterable<Ticket>  $tickets
+     */
+    public function queueRefunds(Order $order, iterable $tickets, string $reason): int
+    {
+        if ((int) $order->total_amount === 0 || $order->payment_method === 'free') {
+            if (! $order->tickets()->where('tickets.status', '!=', TicketStatus::CANCELLED)->exists()) {
+                $order->status = OrderStatus::CANCELLED;
+                $order->save();
+            }
+
+            return 0;
+        }
+
+        $remaining = $order->refundableAmount() - (int) $order->refunds()->where('status', 'pending')->sum('amount');
+        $total = 0;
+        foreach ($tickets as $ticket) {
+            $amount = min($remaining, (int) $ticket->orderItem->unit_price);
+            if ($amount <= 0) {
+                continue;
+            }
+            $order->refunds()->create(['ticket_id' => $ticket->id, 'amount' => $amount, 'reason' => $reason]);
+            $remaining -= $amount;
+            $total += $amount;
+        }
+
+        return $total;
+    }
+
+    public function processRefund(Refund $refund, User $admin, string $decision, ?string $note): void
+    {
+        if (! $admin->isAdmin() || ! in_array($decision, ['completed', 'rejected'], true)) {
+            throw new BusinessException('Thao tác không hợp lệ.');
+        }
+
+        DB::transaction(function () use ($refund, $admin, $decision, $note): void {
+            $order = Order::lockForUpdate()->findOrFail($refund->order_id);
+            $record = $order->refunds()->lockForUpdate()->findOrFail($refund->id);
+            if ($record->status !== 'pending' || ! $order->isPaid()) {
+                throw new BusinessException('Khoản hoàn đã được xử lý hoặc đơn không còn hợp lệ.');
+            }
+            if ($decision === 'completed') {
+                if ($record->amount <= 0 || $record->amount > $order->refundableAmount()) {
+                    throw new BusinessException('Số tiền hoàn không hợp lệ.');
+                }
+                $order->refunded_amount = (int) $order->refunded_amount + $record->amount;
+                $order->refunded_at = now();
+                $order->refund_reason = $record->reason;
+                if ($order->netAmount() === 0) {
+                    $order->status = OrderStatus::REFUNDED;
+                }
+                $order->save();
+            }
+            $record->status = $decision;
+            $record->processed_by = $admin->id;
+            $record->processed_at = now();
+            $record->decision_note = $note;
+            $record->save();
+        }, 3);
     }
 
     /**

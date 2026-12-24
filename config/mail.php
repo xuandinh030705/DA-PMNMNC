@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'support_address' => env('SUPPORT_EMAIL', 'admin@example.com'),
 
     /*
     |--------------------------------------------------------------------------

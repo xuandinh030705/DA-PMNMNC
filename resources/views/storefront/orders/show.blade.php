@@ -25,6 +25,10 @@
             @include('partials.form-errors')
         </div>
 
+        @if ($order->isPaid() || $order->isRefunded())
+            @include('partials.refunds', ['manageRefunds' => false])
+        @endif
+
         <!-- Conditional Alerts based on Status -->
         @if ($order->isPending())
             @php
@@ -76,7 +80,7 @@
                 <div class="card-body p-3 d-flex align-items-center gap-3">
                     <i class="bi bi-arrow-counterclockwise fs-3 text-info"></i>
                     <div>
-                        <h6 class="fw-bold text-dark mb-1">Đơn hàng đã chuyển hoàn tiền ({{ number_format((int) $order->refunded_amount > 0 ? $order->refunded_amount : $order->total_amount, 0, ',', '.') }} đ)</h6>
+                        <h6 class="fw-bold text-dark mb-1">Đơn hàng đã chuyển hoàn tiền ({{ number_format($order->refunded_amount, 0, ',', '.') }} đ)</h6>
                         <small class="text-secondary">
                             {{ $order->refund_reason ?: 'Các vé chưa sử dụng của đơn hàng đã được vô hiệu hóa và giao dịch được ghi nhận hoàn tiền.' }}
                         </small>

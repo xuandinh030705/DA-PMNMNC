@@ -291,6 +291,10 @@ class CancellationAndRefundBusinessLogicTest extends TestCase
 
         // Stock decremented by 1 (3 -> 2), order partially refunded (200k / 600k), status remains PAID
         $this->assertSame(2, $ticketType->fresh()->sold);
+        $this->actingAs($customer)->get(route('orders.show', $order->order_code))->assertOk()->assertSee('Chờ hoàn tiền');
+        $this->post(route('admin.refunds.process', $order->refunds()->firstOrFail()), ['decision' => 'completed'])->assertForbidden();
+        $this->actingAs($admin)->get(route('admin.orders.show', $order->order_code))->assertOk()->assertSee('Xác nhận đã hoàn');
+        $this->confirmPendingRefunds($order, $admin);
         $freshOrder = $order->fresh();
         $this->assertSame(OrderStatus::PAID, $freshOrder->status);
         $this->assertTrue($freshOrder->isPartiallyRefunded());
@@ -385,6 +389,7 @@ class CancellationAndRefundBusinessLogicTest extends TestCase
             ])
             ->assertSessionHas('success');
 
+        $this->confirmPendingRefunds($fullRefundOrder, $admin);
         $freshFullOrder = $fullRefundOrder->fresh();
         $this->assertSame(OrderStatus::REFUNDED, $freshFullOrder->status);
         $this->assertSame(500000, (int) $freshFullOrder->refunded_amount);
@@ -420,6 +425,7 @@ class CancellationAndRefundBusinessLogicTest extends TestCase
             ])
             ->assertSessionHas('success');
 
+        $this->confirmPendingRefunds($mixedOrder, $admin);
         $freshMixed = $mixedOrder->fresh();
         $this->assertSame(OrderStatus::PAID, $freshMixed->status);
         $this->assertTrue($freshMixed->isPartiallyRefunded());
@@ -488,8 +494,9 @@ class CancellationAndRefundBusinessLogicTest extends TestCase
             ])
             ->assertSessionHas('success');
 
+        $this->confirmPendingRefunds($order, $admin);
         $freshOrder = $order->fresh();
-        $this->assertSame(OrderStatus::REFUNDED, $freshOrder->status);
+        $this->assertSame(OrderStatus::PAID, $freshOrder->status);
         $this->assertSame(600000, (int) $freshOrder->refunded_amount);
         $this->assertSame(300000, $freshOrder->netAmount());
         $this->assertSame('Thời tiết xấu buộc phải hủy chương trình.', $freshOrder->refund_reason);
@@ -506,5 +513,36 @@ class CancellationAndRefundBusinessLogicTest extends TestCase
 
         $this->assertSame(TicketStatus::USED, $usedTicket->fresh()->status);
         Mail::assertSent(EventCancelledMail::class);
+    }
+
+    public function test_rejection_requires_a_reason_and_never_decreases_revenue(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $order = Order::factory()->paid()->create(['total_amount' => 200000]);
+        $item = OrderItem::factory()->create(['order_id' => $order->id, 'unit_price' => 200000, 'quantity' => 1]);
+        $ticket = Ticket::factory()->create(['order_item_id' => $item->id, 'status' => TicketStatus::CANCELLED]);
+        $refund = $order->refunds()->create(['ticket_id' => $ticket->id, 'reason' => 'Khách yêu cầu', 'amount' => 200000]);
+        $url = route('admin.refunds.process', $refund);
+
+        $this->actingAs($admin)->get(route('admin.orders.index', ['status' => 'awaiting_refund']))->assertOk()->assertSee($order->order_code);
+        $this->post($url, ['decision' => 'rejected'])->assertSessionHasErrors('note');
+        $this->post($url, ['decision' => 'rejected', 'note' => 'Không đủ điều kiện'])->assertSessionHas('success');
+        $this->assertSame('rejected', $refund->fresh()->status);
+        $this->post($url, ['decision' => 'completed'])->assertSessionHas('error');
+        $this->assertSame(200000, $order->fresh()->netAmount());
+        $this->assertTrue($ticket->fresh()->isCancelled());
+    }
+
+    private function confirmPendingRefunds(Order $order, User $admin): void
+    {
+        $this->assertSame(0, (int) $order->fresh()->refunded_amount);
+        $requests = $order->refunds()->get();
+        $this->assertNotEmpty($requests);
+        foreach ($requests as $refund) {
+            $this->assertSame('pending', $refund->status);
+            $this->actingAs($admin)->post(route('admin.refunds.process', $refund), ['decision' => 'completed'])->assertSessionHas('success');
+            $this->assertSame($admin->id, $refund->fresh()->processed_by);
+            $this->post(route('admin.refunds.process', $refund), ['decision' => 'completed'])->assertSessionHas('error');
+        }
     }
 }
