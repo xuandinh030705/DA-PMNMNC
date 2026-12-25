@@ -8,6 +8,7 @@ use App\Models\Event;
 use App\Models\TicketType;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 
 class TicketTypeController extends Controller
@@ -28,11 +29,7 @@ class TicketTypeController extends Controller
     {
         $this->authorize('create', [TicketType::class, $event]);
 
-        $data = $request->validated();
-        $data['event_id'] = $event->id;
-        $data['sold'] = 0;
-
-        TicketType::create($data);
+        $this->saveTicketType($request, $event->id);
 
         return redirect()->route('organizer.events.show', $event)
             ->with('success', 'Thêm loại vé mới thành công.');
@@ -49,10 +46,39 @@ class TicketTypeController extends Controller
     {
         $this->authorize('update', $ticketType);
 
-        $ticketType->update($request->validated());
+        $this->saveTicketType($request, $ticketType->event_id, $ticketType->id);
 
         return redirect()->route('organizer.events.show', $ticketType->event)
             ->with('success', 'Cập nhật thông tin loại vé thành công.');
+    }
+
+    private function saveTicketType(TicketTypeRequest $request, int $eventId, ?int $typeId = null): void
+    {
+        DB::transaction(function () use ($request, $eventId, $typeId): void {
+            $event = Event::lockForUpdate()->findOrFail($eventId);
+            $type = $typeId ? $event->ticketTypes()->lockForUpdate()->findOrFail($typeId) : new TicketType;
+            $type->setRelation('event', $event);
+            if ($typeId) {
+                $this->authorize('update', $type);
+            } else {
+                $this->authorize('create', [TicketType::class, $event]);
+            }
+
+            $type->fill($request->validated());
+            if ($type->quantity < $type->sold) {
+                throw ValidationException::withMessages(['quantity' => 'Số lượng không được thấp hơn số vé đã bán hoặc đang giữ.']);
+            }
+            if ($type->sold > 0 && $type->isDirty(['price', 'name', 'zone'])) {
+                throw ValidationException::withMessages(['name' => 'Vé đã có người đặt. Không thể đổi tên, giá hoặc khu vực.']);
+            }
+
+            $otherQuantity = $event->ticketTypes()->when($typeId, fn ($query) => $query->whereKeyNot($typeId))->sum('quantity');
+            if ($otherQuantity + $type->quantity > $event->venue->capacity) {
+                throw ValidationException::withMessages(['quantity' => 'Tổng số vé vượt quá sức chứa địa điểm.']);
+            }
+
+            $event->ticketTypes()->save($type);
+        }, 3);
     }
 
     public function destroy(TicketType $ticketType): RedirectResponse

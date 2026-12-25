@@ -35,7 +35,7 @@
             <form method="POST" action="{{ route('admin.events.approve', $event) }}" onsubmit="return confirm('Bạn có chắc chắn muốn phê duyệt sự kiện này để mở bán công khai?');">
                 @csrf
                 <button type="submit" class="btn btn-success fw-semibold">
-                    <i class="bi bi-check-lg me-1"></i> Phê Duyệt Sự Kiện
+                    <i class="bi bi-check-lg me-1"></i> {{ $event->venue->is_approved ? 'Phê Duyệt Sự Kiện' : 'Duyệt sự kiện và địa điểm mới' }}
                 </button>
             </form>
 
@@ -86,6 +86,12 @@
                     @endif
                 </li>
                 <li><strong class="text-muted">Danh mục:</strong> <span class="badge bg-light text-dark border">{{ $event->category?->name }}</span></li>
+                @if ($event->venue && ! $event->venue->is_approved)
+                    <li class="fw-semibold">Địa điểm mới đề xuất, chưa được duyệt</li>
+                    @if ($similarVenues->isNotEmpty())
+                        <li class="text-danger">Cùng địa chỉ với {{ $similarVenues->pluck('name')->join(', ') }}. Vui lòng kiểm tra trước khi duyệt.</li>
+                    @endif
+                @endif
                 <li><strong class="text-muted">Địa điểm:</strong> {{ $event->venue?->name }} ({{ $event->venue?->city }} - Sức chứa: {{ number_format($event->venue?->capacity ?? 0) }} chỗ)</li>
                 <li><strong class="text-muted">Tổng vé phát hành:</strong> {{ number_format($event->ticketTypes->sum('quantity')) }} / {{ number_format($event->venue?->capacity ?? 0) }} chỗ</li>
                 <li><strong class="text-muted">Địa chỉ:</strong> {{ $event->venue?->address }}</li>

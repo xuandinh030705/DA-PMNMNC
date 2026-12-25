@@ -216,9 +216,6 @@
         <nav id="sidebar">
             <div class="d-flex align-items-center justify-content-between pe-2 border-bottom border-secondary border-opacity-25">
                 <a href="{{ route('home') }}" class="sidebar-brand border-0">
-                    <div class="bg-primary text-white rounded-3 p-1 px-2 d-inline-flex align-items-center justify-content-center">
-                        <i class="bi bi-ticket-perforated-fill fs-5"></i>
-                    </div>
                     <span>EventTicket</span>
                 </a>
                 <button type="button" class="btn btn-sm btn-outline-light border-0 d-lg-none" id="sidebarCloseBtn" aria-label="Đóng menu">

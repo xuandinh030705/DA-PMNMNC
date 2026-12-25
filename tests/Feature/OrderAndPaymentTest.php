@@ -205,6 +205,20 @@ class OrderAndPaymentTest extends TestCase
         $this->assertCount(1, $mail->attachments());
     }
 
+    public function test_order_paid_mail_bccs_personal_notification_email(): void
+    {
+        config(['mail.order_notification_email' => 'owner@gmail.com']);
+
+        $order = Order::factory()->paid()->create([
+            'customer_email' => 'customer@example.com',
+        ]);
+
+        $this->assertTrue((new OrderPaidMail($order))->envelope()->hasBcc('owner@gmail.com'));
+
+        $order->customer_email = 'OWNER@gmail.com';
+        $this->assertSame([], (new OrderPaidMail($order))->envelope()->bcc);
+    }
+
     public function test_storefront_tickets_and_order_show_render_qr_code_and_pdf_download(): void
     {
         $customer = User::factory()->customer()->create();

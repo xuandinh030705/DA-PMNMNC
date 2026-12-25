@@ -15,6 +15,7 @@ use App\Models\Ticket;
 use App\Models\TicketType;
 use App\Models\Venue;
 use App\Services\OrderService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -56,7 +57,14 @@ class EventController extends Controller
     {
         $event->load(['organizer', 'category', 'venue', 'ticketTypes']);
 
-        return view('admin.events.show', compact('event'));
+        $similarVenues = collect();
+        if (! $event->venue->is_approved) {
+            $address = $event->venue->normalizedAddress();
+            $similarVenues = Venue::where('is_approved', true)->get()
+                ->filter(fn (Venue $venue): bool => $venue->normalizedAddress() === $address);
+        }
+
+        return view('admin.events.show', compact('event', 'similarVenues'));
     }
 
     public function approve(Event $event): RedirectResponse
@@ -101,6 +109,18 @@ class EventController extends Controller
 
             if ($conflict !== null) {
                 return "Không thể phê duyệt: địa điểm này đã có sự kiện công khai '{$conflict->title}' diễn ra trùng khung giờ.";
+            }
+
+            if (! $lockedEvent->venue->is_approved) {
+                if ($lockedEvent->venue->matchesApprovedVenue()) {
+                    return 'Địa điểm đã có trong danh sách. Hãy trả lại bản nháp để ban tổ chức chọn địa điểm có sẵn.';
+                }
+
+                try {
+                    $lockedEvent->venue->update(['is_approved' => true]);
+                } catch (UniqueConstraintViolationException) {
+                    return 'Địa điểm này vừa được duyệt cho sự kiện khác. Hãy trả lại bản nháp để chọn địa điểm có sẵn.';
+                }
             }
 
             $lockedEvent->status = EventStatus::PUBLISHED;

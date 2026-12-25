@@ -18,6 +18,73 @@ class OrganizerTicketTypeTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_quantity_edit_rechecks_stock_after_another_customer_reserves_tickets(): void
+    {
+        $event = Event::factory()->published()->create();
+        $type = TicketType::factory()->create([
+            'event_id' => $event->id, 'quantity' => 100, 'sold' => 80,
+            'sale_start' => now()->subDay(), 'sale_end' => now()->addDay(),
+        ]);
+
+        // Simulate a reservation after route binding, before the update locks the row.
+        TicketType::retrieved(function (TicketType $bound) use ($type): void {
+            if ($bound->is($type) && $bound->sold === 80) {
+                TicketType::whereKey($type->id)->update(['sold' => 90]);
+            }
+        });
+
+        $this->actingAs($event->organizer)->put(route('organizer.ticket-types.update', $type), [
+            'name' => $type->name, 'price' => $type->price, 'zone' => $type->zone,
+            'quantity' => 85, 'max_per_order' => 5,
+            'sale_start' => $type->sale_start->toDateTimeString(),
+            'sale_end' => $type->sale_end->toDateTimeString(),
+        ])->assertSessionHasErrors('quantity');
+        $this->assertSame(100, $type->refresh()->quantity);
+        $this->assertSame(90, $type->sold);
+    }
+
+    public function test_proposed_venue_is_private_until_event_approval(): void
+    {
+        $organizer = User::factory()->organizer()->create();
+        $admin = User::factory()->admin()->create();
+        $data = [
+            'title' => 'Đêm nhạc',
+            'description' => 'Chương trình mùa hè',
+            'category_id' => Category::factory()->create()->id,
+            'start_time' => now()->addDays(10)->toDateTimeString(),
+            'end_time' => now()->addDays(11)->toDateTimeString(),
+            'venue_id' => 'new',
+            'proposal' => ['name' => 'Sân khấu mới', 'city' => 'Hà Nội', 'address' => '12 Phố Huế', 'capacity' => 100],
+        ];
+        $this->actingAs($organizer)->post(route('organizer.events.store'), ['proposal' => []] + $data)
+            ->assertSessionHasErrors('proposal');
+        $this->post(route('organizer.events.store'), $data)->assertSessionHasNoErrors();
+        $event = Event::sole();
+        $venue = $event->venue;
+        $this->assertFalse($venue->is_approved);
+        $this->get(route('organizer.events.create'))->assertOk()->assertDontSee($venue->name);
+        $this->post(route('organizer.events.store'), ['venue_id' => $venue->id] + $data)->assertSessionHasErrors('venue_id');
+        TicketType::factory()->create(['event_id' => $event->id, 'quantity' => 50, 'sale_end' => now()->addDays(9)]);
+        $this->post(route('organizer.events.submit', $event))->assertSessionHas('success');
+        $this->actingAs($admin)->get(route('admin.events.index'))->assertOk()->assertSee('Xem địa điểm đề xuất');
+        $this->get(route('admin.events.show', $event))->assertOk()->assertSee('Duyệt sự kiện và địa điểm mới');
+        $this->post(route('admin.events.reject', $event))->assertSessionHas('warning');
+        $this->assertFalse($venue->refresh()->is_approved);
+
+        $this->actingAs($organizer)->get(route('organizer.events.edit', $event))->assertOk()->assertSee($venue->name);
+        $data['proposal']['capacity'] = 49;
+        $this->put(route('organizer.events.update', $event), $data)->assertSessionHasErrors('venue_id');
+        $data['proposal']['capacity'] = 60;
+        $this->put(route('organizer.events.update', $event), $data)->assertSessionHasNoErrors();
+        $this->assertSame(60, $venue->refresh()->capacity);
+        $this->post(route('organizer.events.submit', $event))->assertSessionHas('success');
+        $this->actingAs($admin)->post(route('admin.events.approve', $event))->assertSessionHas('success');
+        $this->assertTrue($venue->refresh()->is_approved);
+        $this->actingAs($organizer)->get(route('organizer.events.create'))->assertSee($venue->name);
+        $this->put(route('organizer.events.update', $event), $data)->assertSessionHasErrors('venue_id');
+        $this->post(route('organizer.events.store'), $data)->assertSessionHasErrors('venue_id');
+    }
+
     public function test_create_form_contains_zone_and_description_inputs(): void
     {
         $organizer = User::factory()->organizer()->create();

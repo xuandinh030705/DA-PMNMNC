@@ -2,33 +2,83 @@
 
 @section('title', 'Khám Phá & Đặt Vé Sự Kiện')
 
+@push('styles')
+<style>
+    #latestEvents { background: linear-gradient(110deg, #101530, #473880); }
+    #latestEvents .event-cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    #latestEvents .event-copy {
+        position: relative; min-height: clamp(320px, 34vw, 430px); padding: 3rem 9% 4rem;
+        background: linear-gradient(90deg, #090d22fa, #090d22cf 38%, transparent 95%);
+    }
+    #latestEvents h2 { max-width: 19em; font-size: clamp(1.6rem, 3vw, 2.8rem); text-wrap: balance; }
+    #latestEvents .carousel-control-prev, #latestEvents .carousel-control-next { width: 8%; }
+    #latestEvents .carousel-indicators { bottom: 0.65rem; margin-bottom: 0; }
+    #latestEvents .toggle-play { position: absolute; bottom: 0.75rem; right: 9%; z-index: 3; }
+    @media (max-width: 767px) {
+        #latestEvents .event-copy { padding: 7rem 11% 4rem; background: linear-gradient(transparent, #090d22dc 42%, #090d22); }
+        #latestEvents .carousel-indicators { justify-content: start; margin-left: 11%; }
+        #latestEvents .carousel-indicators button { width: 16px; }
+    }
+</style>
+@endpush
+
 @section('content')
-<!-- Hero Section -->
-<div class="p-4 p-md-5 mb-4 rounded-4 text-white shadow-sm position-relative overflow-hidden" style="background: linear-gradient(135deg, #1e1b4b 0%, #312e81 50%, #4338ca 100%);">
-    <div class="row align-items-center position-relative" style="z-index: 2;">
-        <div class="col-lg-8">
-            <span class="badge bg-primary-subtle text-primary border border-primary-subtle px-3 py-2 rounded-pill fw-bold mb-3">
-                <i class="bi bi-stars me-1"></i> Nền Tảng Đặt Vé Số 1
-            </span>
-            <h1 class="display-5 fw-bold mb-3">Trải Nghiệm Sự Kiện Đỉnh Cao Cùng EventTicket</h1>
-            <p class="lead text-light text-opacity-75 mb-4">
-                Hòa mình vào không khí sôi động của hàng trăm sự kiện âm nhạc, hội thảo công nghệ, thể thao và văn hóa nghệ thuật hấp dẫn mỗi ngày.
-            </p>
-            <div class="d-flex flex-wrap gap-3">
-                <a href="#events-list" class="btn btn-light fw-bold px-4 py-2 rounded-pill shadow-sm">
-                    <i class="bi bi-compass me-1 text-primary"></i> Khám Phá Ngay
-                </a>
-            </div>
+@if ($bannerEvents->isNotEmpty())
+    <section id="latestEvents" class="carousel slide rounded-4 overflow-hidden text-white mb-4 shadow-sm" aria-label="Sự kiện mới nhất">
+        <div class="carousel-inner">
+            @foreach ($bannerEvents as $banner)
+                <div class="carousel-item {{ $loop->first ? 'active' : '' }}">
+                    @if ($banner->banner_path)
+                        <img class="event-cover" src="{{ asset('storage/' . $banner->banner_path) }}" alt="" onerror="this.hidden=true">
+                    @endif
+                    <div class="event-copy d-flex flex-column align-items-start justify-content-center">
+                        <span class="small fw-semibold text-uppercase mb-2">Sự kiện mới</span>
+                        <h2 class="fw-bold text-break">{{ $banner->title }}</h2>
+                        <p class="mb-4">{{ $banner->start_time->format('H:i · d/m/Y') }} · {{ $banner->venue->city }}</p>
+                        <a class="btn btn-light rounded-pill fw-semibold px-4" href="{{ route('events.show', $banner->slug) }}">Xem sự kiện</a>
+                    </div>
+                </div>
+            @endforeach
         </div>
-        <div class="col-lg-4 d-none d-lg-block text-center">
-            <div class="p-4 bg-white bg-opacity-10 rounded-4 border border-white border-opacity-25 backdrop-blur">
-                <i class="bi bi-ticket-perforated text-warning" style="font-size: 6rem;"></i>
-                <div class="fw-bold fs-5 mt-2">Vé Điện Tử Tức Thì</div>
-                <small class="text-light text-opacity-75">Thanh toán an toàn - Giữ chỗ bảo đảm</small>
+        @if ($bannerEvents->count() > 1)
+            <div class="carousel-indicators">
+                @foreach ($bannerEvents as $banner)
+                    <button type="button" data-bs-target="#latestEvents" data-bs-slide-to="{{ $loop->index }}"
+                        class="{{ $loop->first ? 'active' : '' }}" aria-label="{{ $banner->title }}"></button>
+                @endforeach
             </div>
-        </div>
-    </div>
-</div>
+            <button class="carousel-control-prev" type="button" data-bs-target="#latestEvents" data-bs-slide="prev" aria-label="Sự kiện trước">
+                <span class="carousel-control-prev-icon"></span>
+            </button>
+            <button class="carousel-control-next" type="button" data-bs-target="#latestEvents" data-bs-slide="next" aria-label="Sự kiện tiếp theo">
+                <span class="carousel-control-next-icon"></span>
+            </button>
+            <button type="button" class="toggle-play btn btn-sm btn-dark rounded-pill px-3">Tạm dừng</button>
+        @endif
+    </section>
+    @if ($bannerEvents->count() > 1)
+        @push('scripts')
+        <script>
+            (() => {
+                const banner = document.getElementById('latestEvents');
+                const toggle = banner.querySelector('.toggle-play');
+                const carousel = new bootstrap.Carousel(banner, { interval: 5000, pause: false });
+                let playing = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                function updatePlayback() {
+                    if (playing) carousel.cycle();
+                    else carousel.pause();
+                    toggle.textContent = playing ? 'Tạm dừng' : 'Phát tiếp';
+                }
+                toggle.addEventListener('click', () => {
+                    playing = !playing;
+                    updatePlayback();
+                });
+                updatePlayback();
+            })();
+        </script>
+        @endpush
+    @endif
+@endif
 
 <!-- Search & Filter Card -->
 <div class="card card-custom border-0 shadow-sm mb-4" id="events-list">

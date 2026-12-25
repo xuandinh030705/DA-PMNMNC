@@ -74,6 +74,14 @@ class StorefrontController extends Controller
             $query->whereDate('start_time', '<=', $to);
         }
 
+        $bannerEvents = (clone $query)
+            ->select('events.*')
+            ->withOnly('venue')
+            ->latest()
+            ->orderByDesc('id')
+            ->limit(5)
+            ->get();
+
         $effectiveMinPriceSql = 'COALESCE('
             .'(SELECT MIN(price) FROM ticket_types WHERE ticket_types.event_id = events.id AND is_active = 1 AND sold < quantity AND sale_start <= ? AND sale_end >= ?), '
             .'(SELECT MIN(price) FROM ticket_types WHERE ticket_types.event_id = events.id)'
@@ -98,7 +106,7 @@ class StorefrontController extends Controller
                 ->whereHas('organizer', fn ($oq) => $oq->where('is_active', true));
         })->distinct()->pluck('city')->sort();
 
-        return view('storefront.index', compact('events', 'categories', 'cities'));
+        return view('storefront.index', compact('events', 'categories', 'cities', 'bannerEvents'));
     }
 
     /**

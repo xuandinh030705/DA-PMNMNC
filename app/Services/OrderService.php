@@ -175,7 +175,7 @@ class OrderService
                 'status' => $isFreeOrder ? OrderStatus::PAID : OrderStatus::PENDING,
                 'payment_method' => $isFreeOrder ? 'free' : null,
                 'paid_at' => $isFreeOrder ? now() : null,
-                'expires_at' => $isFreeOrder ? null : now()->addMinutes(15),
+                'expires_at' => $isFreeOrder ? null : now()->addMinutes(1),
             ]);
 
             $createdItems = [];
@@ -467,6 +467,12 @@ class OrderService
             return 0;
         }
 
+        if ($this->canCloseRefundedOrder($order)) {
+            $order->update(['status' => OrderStatus::REFUNDED]);
+
+            return 0;
+        }
+
         $remaining = $order->refundableAmount() - (int) $order->refunds()->where('status', 'pending')->sum('amount');
         $total = 0;
         foreach ($tickets as $ticket) {
@@ -480,6 +486,12 @@ class OrderService
         }
 
         return $total;
+    }
+
+    private function canCloseRefundedOrder(Order $order): bool
+    {
+        return $order->netAmount() === 0
+            && ! $order->tickets()->where('tickets.status', TicketStatus::VALID)->exists();
     }
 
     public function processRefund(Refund $refund, User $admin, string $decision, ?string $note): void
@@ -501,7 +513,7 @@ class OrderService
                 $order->refunded_amount = (int) $order->refunded_amount + $record->amount;
                 $order->refunded_at = now();
                 $order->refund_reason = $record->reason;
-                if ($order->netAmount() === 0) {
+                if ($this->canCloseRefundedOrder($order)) {
                     $order->status = OrderStatus::REFUNDED;
                 }
                 $order->save();

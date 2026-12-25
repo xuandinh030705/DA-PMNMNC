@@ -38,15 +38,7 @@
                     </div>
 
                     <div class="col-md-6">
-                        <label for="venue_id" class="form-label fw-semibold">Địa điểm tổ chức <span class="text-danger">*</span></label>
-                        <select class="form-select @error('venue_id') is-invalid @enderror" id="venue_id" name="venue_id" required>
-                            <option value="">-- Chọn địa điểm --</option>
-                            @foreach ($venues as $venue)
-                                <option value="{{ $venue->id }}" {{ old('venue_id') == $venue->id ? 'selected' : '' }}>
-                                    {{ $venue->name }} ({{ $venue->city }} - Sức chứa: {{ number_format($venue->capacity) }})
-                                </option>
-                            @endforeach
-                        </select>
+                        @include('organizer.events.venue-fields')
                     </div>
                 </div>
 

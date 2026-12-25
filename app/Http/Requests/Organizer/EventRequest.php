@@ -7,6 +7,7 @@ use App\Models\Venue;
 use Carbon\CarbonInterface;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Carbon;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
 class EventRequest extends FormRequest
@@ -31,10 +32,17 @@ class EventRequest extends FormRequest
             $startTimeRules[] = 'after:now';
         }
 
+        $proposing = $this->input('venue_id') === 'new' && (! $event || $event->isDraft());
+
         return [
             'title' => ['required', 'string', 'max:255'],
             'category_id' => ['required', 'exists:categories,id'],
-            'venue_id' => ['required', 'exists:venues,id'],
+            'venue_id' => $proposing ? ['required', 'in:new'] : ['required', 'integer', Rule::exists('venues', 'id')->where('is_approved', true)],
+            'proposal' => ['exclude_unless:venue_id,new', 'required', 'array:name,address,city,capacity'],
+            'proposal.name' => ['required_if:venue_id,new', 'string', 'max:255'],
+            'proposal.address' => ['required_if:venue_id,new', 'string', 'max:255'],
+            'proposal.city' => ['required_if:venue_id,new', 'string', 'max:100'],
+            'proposal.capacity' => ['required_if:venue_id,new', 'integer', 'min:1', 'max:4294967295'],
             'start_time' => $startTimeRules,
             'end_time' => ['required', 'date', 'after:start_time'],
             'description' => ['required', 'string'],
@@ -69,7 +77,14 @@ class EventRequest extends FormRequest
                 }
             }
 
-            $conflict = Event::findVenueScheduleConflict($venueId, $startTime, $endTime, $event?->id);
+            $venue = $venueId ? Venue::findOrFail($venueId) : new Venue($this->input('proposal'));
+            if (! $venueId && $venue->matchesApprovedVenue()) {
+                $validator->errors()->add('venue_id', 'Địa điểm này đã có trong danh sách. Vui lòng chọn địa điểm có sẵn.');
+
+                return;
+            }
+
+            $conflict = $venueId ? Event::findVenueScheduleConflict($venueId, $startTime, $endTime, $event?->id) : null;
             if ($conflict !== null) {
                 $conflictRange = $conflict->start_time->format('H:i d/m/Y').' - '.$conflict->end_time->format('H:i d/m/Y');
                 $validator->errors()->add(
@@ -80,7 +95,6 @@ class EventRequest extends FormRequest
 
             if ($event instanceof Event) {
                 $totalTickets = (int) $event->ticketTypes()->sum('quantity');
-                $venue = Venue::find($venueId);
                 if ($venue && $totalTickets > $venue->capacity) {
                     $validator->errors()->add(
                         'venue_id',
@@ -102,6 +116,10 @@ class EventRequest extends FormRequest
     public function attributes(): array
     {
         return [
+            'proposal.name' => 'Tên địa điểm',
+            'proposal.address' => 'Địa chỉ',
+            'proposal.city' => 'Tỉnh/thành phố',
+            'proposal.capacity' => 'Sức chứa',
             'title' => 'Tiêu đề sự kiện',
             'category_id' => 'Danh mục sự kiện',
             'venue_id' => 'Địa điểm tổ chức',
@@ -118,6 +136,10 @@ class EventRequest extends FormRequest
             'title.required' => 'Vui lòng nhập tiêu đề sự kiện.',
             'category_id.required' => 'Vui lòng chọn danh mục sự kiện.',
             'category_id.exists' => 'Danh mục được chọn không hợp lệ.',
+            'venue_id.integer' => 'Vui lòng chọn địa điểm đã duyệt.',
+            'proposal.required' => 'Vui lòng nhập thông tin địa điểm mới.',
+            'proposal.*.required_if' => 'Vui lòng nhập :attribute.',
+            'proposal.capacity.min' => 'Sức chứa phải từ 1 người trở lên.',
             'venue_id.required' => 'Vui lòng chọn địa điểm tổ chức.',
             'venue_id.exists' => 'Địa điểm được chọn không hợp lệ.',
             'start_time.required' => 'Vui lòng chọn thời gian bắt đầu.',

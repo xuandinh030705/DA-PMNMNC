@@ -13,6 +13,8 @@ use App\Models\OrderItem;
 use App\Models\Ticket;
 use App\Models\TicketType;
 use App\Models\User;
+use App\Services\OrderService;
+use App\Services\TicketCheckinService;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +24,33 @@ use Tests\TestCase;
 class CancellationAndRefundBusinessLogicTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_refunding_paid_ticket_preserves_free_ticket_in_same_order(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $event = Event::factory()->published()->create(['start_time' => now()->addHour(), 'end_time' => now()->addHours(3)]);
+        $order = Order::factory()->paid()->create(['total_amount' => 500000]);
+        $tickets = [];
+        foreach ([500000, 0] as $price) {
+            $type = TicketType::factory()->create(['event_id' => $event->id, 'sold' => 1, 'price' => $price]);
+            $item = OrderItem::factory()->create([
+                'order_id' => $order->id, 'ticket_type_id' => $type->id,
+                'quantity' => 1, 'unit_price' => $price, 'subtotal' => $price,
+            ]);
+            $tickets[$price] = Ticket::factory()->valid()->create(['order_item_id' => $item->id]);
+        }
+
+        $service = app(OrderService::class);
+        $service->cancelTicket($tickets[500000], $admin, 'Khách yêu cầu hủy');
+        $service->processRefund($order->refunds()->sole(), $admin, 'completed', null);
+        $this->assertSame(0, $order->refresh()->netAmount());
+        $this->assertTrue($order->isPaid());
+        $this->assertTrue($tickets[0]->refresh()->isValid());
+        $this->assertStringContainsString('vé miễn phí', $order->statusLabel());
+        $this->actingAs($order->user)->get(route('tickets.pdf', $tickets[0]->ticket_code))->assertOk();
+        $used = app(TicketCheckinService::class)->checkIn($event->organizer, $tickets[0]->ticket_code, $event->id);
+        $this->assertTrue($used->isUsed());
+    }
 
     public function test_draft_event_without_orders_allows_soft_delete_but_event_with_orders_or_ended_blocks_delete_and_cancel(): void
     {

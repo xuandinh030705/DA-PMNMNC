@@ -27,8 +27,14 @@ class OrderPaidMail extends Mailable
      */
     public function envelope(): Envelope
     {
+        $notificationEmail = config('mail.order_notification_email');
+        $bcc = filled($notificationEmail) && strcasecmp($notificationEmail, (string) $this->order->customer_email) !== 0
+            ? [$notificationEmail]
+            : [];
+
         return new Envelope(
             subject: 'Xác nhận đơn hàng #'.$this->order->order_code.' - Vé điện tử của bạn',
+            bcc: $bcc,
         );
     }
 

@@ -86,7 +86,7 @@
 
     <!-- Right Column: Ticket Selection Form -->
     <div class="col-lg-4">
-        <div class="card card-custom border-0 shadow-sm sticky-top" style="top: 90px;">
+        <div class="card card-custom border-0 shadow-sm ticket-picker">
             <div class="card-header bg-primary text-white p-3 border-0">
                 <h5 class="fw-bold mb-0"><i class="bi bi-ticket-perforated me-2"></i>Chọn Loại Vé</h5>
             </div>
@@ -281,6 +281,20 @@
 
 @push('styles')
 <style>
+    .card-custom.ticket-picker:hover {
+        transform: none;
+    }
+
+    @media (min-width: 992px) {
+        .card-custom.ticket-picker {
+            display: block;
+            position: sticky;
+            top: calc(var(--header-height, 90px) + 16px);
+            max-height: calc(100dvh - var(--header-height, 90px) - 32px);
+            overflow-y: auto;
+        }
+    }
+
     .event-description {
         position: relative;
         padding: 1.25rem 1.4rem;
@@ -319,6 +333,14 @@
 @push('scripts')
 <script>
     document.addEventListener('DOMContentLoaded', function () {
+        const header = document.querySelector('body > header');
+        const picker = document.querySelector('.ticket-picker');
+        if (header && picker && 'ResizeObserver' in window) {
+            new ResizeObserver(() => {
+                picker.style.setProperty('--header-height', header.offsetHeight + 'px');
+            }).observe(header);
+        }
+
         const inputs = document.querySelectorAll('.ticket-qty-input');
         const qtyDisplay = document.getElementById('checkoutTotalQty');
         const amountDisplay = document.getElementById('checkoutTotalAmount');

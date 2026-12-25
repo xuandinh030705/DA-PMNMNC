@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\VenueRequest;
 use App\Models\Venue;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
 
@@ -12,7 +13,7 @@ class VenueController extends Controller
 {
     public function index(): View
     {
-        $venues = Venue::withCount('events')
+        $venues = Venue::where('is_approved', true)->withCount('events')
             ->withCount(['events as trashed_events_count' => fn ($q) => $q->onlyTrashed()])
             ->latest()
             ->paginate(10);
@@ -29,7 +30,11 @@ class VenueController extends Controller
 
     public function store(VenueRequest $request): RedirectResponse
     {
-        Venue::create($request->validated());
+        try {
+            Venue::create($request->validated());
+        } catch (UniqueConstraintViolationException) {
+            return back()->withInput()->withErrors(['name' => 'Địa điểm này đã có trong danh sách.']);
+        }
 
         return redirect()->route('admin.venues.index')
             ->with('success', 'Thêm địa điểm tổ chức mới thành công.');
@@ -44,7 +49,11 @@ class VenueController extends Controller
 
     public function update(VenueRequest $request, Venue $venue): RedirectResponse
     {
-        $venue->update($request->validated());
+        try {
+            $venue->update($request->validated());
+        } catch (UniqueConstraintViolationException) {
+            return back()->withInput()->withErrors(['name' => 'Địa điểm này đã có trong danh sách.']);
+        }
 
         return redirect()->route('admin.venues.index')
             ->with('success', 'Cập nhật thông tin địa điểm thành công.');
@@ -72,7 +81,7 @@ class VenueController extends Controller
     private function suggestedCities(): array
     {
         $defaults = ['Hà Nội', 'TP. Hồ Chí Minh', 'Đà Nẵng', 'Hải Phòng', 'Cần Thơ', 'Quảng Ninh', 'Khánh Hòa', 'Lâm Đồng', 'Thừa Thiên Huế'];
-        $existing = Venue::distinct()->pluck('city')->all();
+        $existing = Venue::where('is_approved', true)->distinct()->pluck('city')->all();
 
         $merged = array_values(array_unique(array_merge($defaults, $existing)));
         sort($merged);

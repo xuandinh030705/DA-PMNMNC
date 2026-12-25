@@ -127,12 +127,16 @@
                                         </a>
 
                                         @if ($event->isPending())
-                                            <form method="POST" action="{{ route('admin.events.approve', $event) }}" class="d-inline" onsubmit="return confirm('Bạn có chắc chắn muốn phê duyệt sự kiện này?');">
-                                                @csrf
-                                                <button type="submit" class="btn btn-sm btn-success" title="Phê duyệt sự kiện">
-                                                    <i class="bi bi-check-lg"></i>
-                                                </button>
-                                            </form>
+                                            @if (!$event->venue->is_approved)
+                                                <a class="btn btn-sm btn-outline-primary" href="{{ route('admin.events.show', $event) }}">Xem địa điểm đề xuất</a>
+                                            @else
+                                                <form method="POST" action="{{ route('admin.events.approve', $event) }}" class="d-inline" onsubmit="return confirm('Bạn có chắc chắn muốn phê duyệt sự kiện này?');">
+                                                    @csrf
+                                                    <button type="submit" class="btn btn-sm btn-success" title="Phê duyệt sự kiện">
+                                                        <i class="bi bi-check-lg"></i>
+                                                    </button>
+                                                </form>
+                                            @endif
 
                                             <form method="POST" action="{{ route('admin.events.reject', $event) }}" class="d-inline" onsubmit="const r = prompt('Nhập lý do từ chối sự kiện (gửi cho Ban tổ chức):', 'Vui lòng bổ sung đầy đủ thông tin sự kiện và kiểm tra lại cấu hình vé.'); if (r === null) return false; this.querySelector('[name=rejection_reason]').value = r; return true;">
                                                 @csrf

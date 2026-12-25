@@ -493,6 +493,20 @@ class AdminManagementTest extends TestCase
         $this->actingAs($admin)->delete(route('admin.venues.destroy', $venue))->assertSessionHas('success');
     }
 
+    public function test_duplicate_venue_proposals_cannot_both_be_approved(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $first = Venue::factory()->create(['name' => 'Nhà hát', 'address' => '01 Tràng Tiền', 'city' => 'Hà Nội', 'is_approved' => false]);
+        $second = Venue::factory()->create(['name' => ' NHÀ   HÁT ', 'address' => 'Số 1 Tràng Tiền', 'city' => 'TP. Hà Nội', 'is_approved' => false]);
+        $event = Event::factory()->pending()->create(['venue_id' => $first->id]);
+        $other = Event::factory()->pending()->create(['venue_id' => $second->id]);
+        $this->actingAs($admin)->post(route('admin.events.approve', $event))->assertSessionHas('success');
+        $this->get(route('admin.events.show', $other))->assertSee('Cùng địa chỉ');
+        $this->post(route('admin.events.approve', $other))->assertSessionHas('error');
+        $this->assertTrue($other->refresh()->isPending());
+        $this->assertFalse($second->refresh()->is_approved);
+    }
+
     public function test_full_database_seeder_executes_cleanly(): void
     {
         Storage::fake('public');
@@ -500,11 +514,19 @@ class AdminManagementTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         $orderCountAfterFirstSeed = Order::count();
 
+        $cancelled = Event::firstOrFail();
+        $cancelled->update(['status' => EventStatus::CANCELLED, 'title' => 'Đã hủy theo yêu cầu']);
+        $trashed = Event::whereKeyNot($cancelled->id)->firstOrFail();
+        $trashed->delete();
+
         // Running seeder a second time is idempotent
         $this->seed(DatabaseSeeder::class);
 
         $expectedEventsCount = count(json_decode((string) file_get_contents(database_path('data/ticketbox/events.json')), true)['events'] ?? []);
         $this->assertDatabaseCount('events', $expectedEventsCount);
+        $this->assertTrue($cancelled->refresh()->isCancelled());
+        $this->assertSame('Đã hủy theo yêu cầu', $cancelled->title);
+        $this->assertSoftDeleted($trashed);
         foreach (Event::all() as $event) {
             $this->assertNotEmpty($event->banner_path);
             Storage::disk('public')->assertExists($event->banner_path);

@@ -140,9 +140,6 @@
         <nav class="navbar navbar-expand-lg navbar-custom py-2 py-lg-3">
             <div class="container">
                 <a class="navbar-brand d-flex align-items-center gap-2" href="{{ route('home') }}">
-                    <div class="bg-primary text-white rounded-3 p-1 px-2 d-inline-flex align-items-center justify-content-center shadow-sm">
-                        <i class="bi bi-ticket-perforated-fill fs-5"></i>
-                    </div>
                     <span class="brand-logo">EventTicket</span>
                 </a>
 
@@ -265,9 +262,6 @@
             <div class="row g-4 mb-4">
                 <div class="col-lg-4 col-md-6">
                     <div class="d-flex align-items-center gap-2 mb-3">
-                        <div class="bg-primary text-white rounded-3 p-1 px-2 d-inline-flex align-items-center justify-content-center">
-                            <i class="bi bi-ticket-perforated-fill fs-5"></i>
-                        </div>
                         <span class="fs-4 fw-bold text-white">EventTicket</span>
                     </div>
                     <p class="text-secondary small mb-3">

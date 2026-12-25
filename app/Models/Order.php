@@ -138,6 +138,10 @@ class Order extends Model
 
     public function statusLabel(): string
     {
+        if ($this->isPaid() && $this->refunded_amount > 0 && $this->netAmount() === 0) {
+            return 'Đã hoàn đủ tiền, giữ vé miễn phí';
+        }
+
         return $this->status?->label() ?? '';
     }
 

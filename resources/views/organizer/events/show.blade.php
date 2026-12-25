@@ -94,6 +94,9 @@
 
             <ul class="list-unstyled small d-flex flex-column gap-2 mb-3">
                 <li><strong class="text-muted">Danh mục:</strong> <span class="badge bg-light text-dark border">{{ $event->category->name }}</span></li>
+                @if ($event->venue && ! $event->venue->is_approved)
+                    <li class="fw-semibold">Địa điểm mới đề xuất, chưa được duyệt</li>
+                @endif
                 <li><strong class="text-muted">Địa điểm:</strong> {{ $event->venue->name }} ({{ $event->venue->city }} - Sức chứa: {{ number_format($event->venue->capacity) }} chỗ)</li>
                 <li><strong class="text-muted">Tổng vé phát hành:</strong> {{ number_format($event->ticketTypes->sum('quantity')) }} / {{ number_format($event->venue->capacity) }} chỗ</li>
                 @if (($issuedTicketsCount ?? 0) > 0)

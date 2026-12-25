@@ -69,6 +69,10 @@ class Event extends Model
                 Storage::disk('public')->delete($event->banner_path);
             }
         });
+
+        static::forceDeleted(function (Event $event): void {
+            Venue::whereKey($event->venue_id)->where('is_approved', false)->delete();
+        });
     }
 
     public static function generateUniqueSlug(string $title, ?int $ignoreId = null): string

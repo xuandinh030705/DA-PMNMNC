@@ -38,7 +38,7 @@ class VenueSeeder extends Seeder
 
         foreach ($venues as $venue) {
             Venue::firstOrCreate(
-                ['name' => $venue['name']],
+                ['approved_key' => (new Venue($venue))->identityKey()],
                 $venue
             );
         }

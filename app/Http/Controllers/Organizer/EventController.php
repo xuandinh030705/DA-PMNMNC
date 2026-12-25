@@ -41,7 +41,7 @@ class EventController extends Controller
     public function create(): View
     {
         $categories = Category::all();
-        $venues = Venue::all();
+        $venues = Venue::where('is_approved', true)->orderBy('name')->get();
 
         return view('organizer.events.create', compact('categories', 'venues'));
     }
@@ -56,7 +56,7 @@ class EventController extends Controller
             $data['banner_path'] = $request->file('banner')->store('banners', 'public');
         }
 
-        $event = Event::create($data);
+        $event = $this->saveEvent(new Event, $data);
 
         return redirect()->route('organizer.events.show', $event)
             ->with('success', 'Tạo sự kiện mới (Bản nháp) thành công. Hãy thêm các loại vé để mở bán.');
@@ -94,7 +94,7 @@ class EventController extends Controller
         $this->authorize('update', $event);
 
         $categories = Category::all();
-        $venues = Venue::all();
+        $venues = Venue::where('is_approved', true)->orderBy('name')->get();
 
         return view('organizer.events.edit', compact('event', 'categories', 'venues'));
     }
@@ -116,10 +116,40 @@ class EventController extends Controller
             $data['slug'] = Event::generateUniqueSlug($request->title, $event->id);
         }
 
-        $event->update($data);
+        $this->saveEvent($event, $data);
 
         return redirect()->route('organizer.events.show', $event)
             ->with('success', 'Cập nhật thông tin sự kiện thành công.');
+    }
+
+    /** @param array<string, mixed> $data */
+    private function saveEvent(Event $event, array $data): Event
+    {
+        return DB::transaction(function () use ($event, $data): Event {
+            if ($event->exists) {
+                $event = Event::lockForUpdate()->findOrFail($event->id);
+                $this->authorize('update', $event);
+            }
+
+            $previous = $event->venue;
+            if ($data['venue_id'] === 'new') {
+                abort_if($event->exists && ! $event->isDraft(), 403);
+                $venue = $previous && ! $previous->is_approved ? $previous : new Venue;
+                $venue->fill($data['proposal']);
+                $venue->is_approved = false;
+                $venue->save();
+                $data['venue_id'] = $venue->id;
+            }
+
+            unset($data['proposal']);
+            $event->fill($data)->save();
+
+            if ($previous && ! $previous->is_approved && $previous->id !== (int) $event->venue_id) {
+                $previous->delete();
+            }
+
+            return $event;
+        });
     }
 
     public function destroy(Event $event): RedirectResponse

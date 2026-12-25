@@ -13,6 +13,17 @@ class StorefrontTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_home_banner_shows_only_the_five_newest_public_events(): void
+    {
+        $events = Event::factory()->published()->count(6)->create();
+        Event::factory()->draft()->create();
+
+        $this->get(route('home'))
+            ->assertOk()
+            ->assertSee('id="latestEvents"', false)
+            ->assertViewHas('bannerEvents', fn ($items): bool => $items->modelKeys() === $events->reverse()->take(5)->values()->modelKeys());
+    }
+
     public function test_can_browse_published_events_on_home_page(): void
     {
         $publishedEvent = Event::factory()->published()->create([
