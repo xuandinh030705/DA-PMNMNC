@@ -102,6 +102,18 @@
             font-weight: 700;
         }
 
+        .text-truncate-2 {
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+
+        .letter-spacing-1 { letter-spacing: 1px; }
+        .letter-spacing-2 { letter-spacing: 2px; }
+        .backdrop-blur { backdrop-filter: blur(8px); }
+        .hover-text-white:hover { color: #fff !important; }
+
         /* Print Styles for Tickets */
         @media print {
             .navbar, .footer, .btn, .no-print {
@@ -115,6 +127,9 @@
                 box-shadow: none !important;
                 page-break-inside: avoid;
             }
+            body.printing-single-ticket .ticket-print-col:not(.print-selected) {
+                display: none !important;
+            }
         }
     </style>
     @stack('styles')
@@ -125,9 +140,6 @@
         <nav class="navbar navbar-expand-lg navbar-custom py-2 py-lg-3">
             <div class="container">
                 <a class="navbar-brand d-flex align-items-center gap-2" href="{{ route('home') }}">
-                    <div class="bg-primary text-white rounded-3 p-1 px-2 d-inline-flex align-items-center justify-content-center shadow-sm">
-                        <i class="bi bi-ticket-perforated-fill fs-5"></i>
-                    </div>
                     <span class="brand-logo">EventTicket</span>
                 </a>
 
@@ -206,7 +218,7 @@
                                             <i class="bi bi-person-gear me-2 text-muted"></i> Hồ sơ cá nhân
                                         </a>
                                     </li>
-                                    @if (Auth::user()->isCustomer())
+                                    @if (! Auth::user()->isAdmin())
                                         <li>
                                             <a class="dropdown-item py-2" href="{{ route('orders.index') }}">
                                                 <i class="bi bi-receipt me-2 text-muted"></i> Lịch sử đơn hàng
@@ -250,9 +262,6 @@
             <div class="row g-4 mb-4">
                 <div class="col-lg-4 col-md-6">
                     <div class="d-flex align-items-center gap-2 mb-3">
-                        <div class="bg-primary text-white rounded-3 p-1 px-2 d-inline-flex align-items-center justify-content-center">
-                            <i class="bi bi-ticket-perforated-fill fs-5"></i>
-                        </div>
                         <span class="fs-4 fw-bold text-white">EventTicket</span>
                     </div>
                     <p class="text-secondary small mb-3">
@@ -288,8 +297,8 @@
                         Bạn muốn tổ chức và phân phối vé sự kiện tiếp theo của mình? Đăng ký tài khoản và bắt đầu bán vé ngay hôm nay!
                     </p>
                     @guest
-                        <a href="{{ route('register') }}" class="btn btn-outline-light btn-sm rounded-pill px-3">
-                            Tham gia ngay <i class="bi bi-arrow-right ms-1"></i>
+                        <a href="{{ route('register', ['role' => 'organizer']) }}" class="btn btn-outline-light btn-sm rounded-pill px-3">
+                            Đăng ký Ban tổ chức <i class="bi bi-arrow-right ms-1"></i>
                         </a>
                     @endguest
                 </div>

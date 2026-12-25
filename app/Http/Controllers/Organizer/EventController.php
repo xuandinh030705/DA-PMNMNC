@@ -3,13 +3,16 @@
 namespace App\Http\Controllers\Organizer;
 
 use App\Enums\EventStatus;
+use App\Enums\TicketStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Organizer\EventRequest;
 use App\Models\Category;
 use App\Models\Event;
+use App\Models\Ticket;
 use App\Models\Venue;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
 
@@ -26,7 +29,8 @@ class EventController extends Controller
         }
 
         if ($request->filled('q')) {
-            $query->where('title', 'like', '%'.trim($request->q).'%');
+            $escaped = addcslashes(trim((string) $request->q), '%_\\');
+            $query->where('title', 'like', "%{$escaped}%");
         }
 
         $events = $query->latest()->paginate(10)->withQueryString();
@@ -37,7 +41,7 @@ class EventController extends Controller
     public function create(): View
     {
         $categories = Category::all();
-        $venues = Venue::all();
+        $venues = Venue::where('is_approved', true)->orderBy('name')->get();
 
         return view('organizer.events.create', compact('categories', 'venues'));
     }
@@ -52,7 +56,7 @@ class EventController extends Controller
             $data['banner_path'] = $request->file('banner')->store('banners', 'public');
         }
 
-        $event = Event::create($data);
+        $event = $this->saveEvent(new Event, $data);
 
         return redirect()->route('organizer.events.show', $event)
             ->with('success', 'Tạo sự kiện mới (Bản nháp) thành công. Hãy thêm các loại vé để mở bán.');
@@ -62,21 +66,35 @@ class EventController extends Controller
     {
         $this->authorize('view', $event);
 
-        $event->load(['category', 'venue', 'ticketTypes']);
+        $event->load([
+            'category',
+            'venue',
+            'ticketTypes' => fn ($query) => $query->withCount('orderItems'),
+        ]);
 
-        return view('organizer.events.show', compact('event'));
+        $ticketTypeIds = $event->ticketTypes->pluck('id');
+        $issuedTicketsCount = 0;
+        $checkedInTicketsCount = 0;
+
+        if ($ticketTypeIds->isNotEmpty()) {
+            $issuedTicketsCount = Ticket::whereIn('status', [TicketStatus::VALID, TicketStatus::USED])
+                ->whereHas('orderItem', fn ($q) => $q->whereIn('ticket_type_id', $ticketTypeIds))
+                ->count();
+
+            $checkedInTicketsCount = Ticket::where('status', TicketStatus::USED)
+                ->whereHas('orderItem', fn ($q) => $q->whereIn('ticket_type_id', $ticketTypeIds))
+                ->count();
+        }
+
+        return view('organizer.events.show', compact('event', 'issuedTicketsCount', 'checkedInTicketsCount'));
     }
 
     public function edit(Event $event): View
     {
         $this->authorize('update', $event);
 
-        if (! $event->isDraft()) {
-            abort(403, 'Chỉ có thể chỉnh sửa sự kiện khi ở trạng thái Bản nháp.');
-        }
-
         $categories = Category::all();
-        $venues = Venue::all();
+        $venues = Venue::where('is_approved', true)->orderBy('name')->get();
 
         return view('organizer.events.edit', compact('event', 'categories', 'venues'));
     }
@@ -84,10 +102,6 @@ class EventController extends Controller
     public function update(EventRequest $request, Event $event): RedirectResponse
     {
         $this->authorize('update', $event);
-
-        if (! $event->isDraft()) {
-            abort(403, 'Chỉ có thể chỉnh sửa sự kiện khi ở trạng thái Bản nháp.');
-        }
 
         $data = $request->validated();
 
@@ -98,28 +112,77 @@ class EventController extends Controller
             $data['banner_path'] = $request->file('banner')->store('banners', 'public');
         }
 
-        if ($event->title !== $request->title) {
+        if ($event->isDraft() && $event->title !== $request->title) {
             $data['slug'] = Event::generateUniqueSlug($request->title, $event->id);
         }
 
-        $event->update($data);
+        $this->saveEvent($event, $data);
 
         return redirect()->route('organizer.events.show', $event)
             ->with('success', 'Cập nhật thông tin sự kiện thành công.');
+    }
+
+    /** @param array<string, mixed> $data */
+    private function saveEvent(Event $event, array $data): Event
+    {
+        return DB::transaction(function () use ($event, $data): Event {
+            if ($event->exists) {
+                $event = Event::lockForUpdate()->findOrFail($event->id);
+                $this->authorize('update', $event);
+            }
+
+            $previous = $event->venue;
+            if ($data['venue_id'] === 'new') {
+                abort_if($event->exists && ! $event->isDraft(), 403);
+                $venue = $previous && ! $previous->is_approved ? $previous : new Venue;
+                $venue->fill($data['proposal']);
+                $venue->is_approved = false;
+                $venue->save();
+                $data['venue_id'] = $venue->id;
+            }
+
+            unset($data['proposal']);
+            $event->fill($data)->save();
+
+            if ($previous && ! $previous->is_approved && $previous->id !== (int) $event->venue_id) {
+                $previous->delete();
+            }
+
+            return $event;
+        });
     }
 
     public function destroy(Event $event): RedirectResponse
     {
         $this->authorize('delete', $event);
 
-        if (! $event->isDraft()) {
-            return back()->with('error', 'Chỉ có thể xóa sự kiện khi ở trạng thái Bản nháp.');
+        $errorMessage = DB::transaction(function () use ($event): ?string {
+            /** @var Event $lockedEvent */
+            $lockedEvent = Event::where('id', $event->id)->lockForUpdate()->firstOrFail();
+
+            if ($lockedEvent->hasEnded()) {
+                return 'Không thể xóa sự kiện đã kết thúc để giữ nguyên lịch sử phục vụ thống kê và đối soát.';
+            }
+
+            if ($lockedEvent->hasOrders()) {
+                return 'Sự kiện đã có người đặt vé nên không được phép xóa, chỉ cho phép hủy sự kiện.';
+            }
+
+            if (! $lockedEvent->isDraft()) {
+                return 'Chỉ có thể xóa mềm sự kiện khi ở trạng thái Bản nháp và chưa phát sinh đơn hàng.';
+            }
+
+            $lockedEvent->delete();
+
+            return null;
+        });
+
+        if ($errorMessage !== null) {
+            return back()->with('error', $errorMessage);
         }
 
-        $event->delete();
-
         return redirect()->route('organizer.events.index')
-            ->with('success', 'Đã xóa sự kiện bản nháp thành công.');
+            ->with('success', 'Đã xóa mềm sự kiện bản nháp thành công.');
     }
 
     public function submit(Event $event): RedirectResponse
@@ -130,9 +193,49 @@ class EventController extends Controller
             return back()->with('error', 'Sự kiện phải có ít nhất 01 loại vé và thời gian bắt đầu phải trong tương lai để gửi duyệt.');
         }
 
+        $event->loadMissing(['venue', 'ticketTypes']);
+
+        if ($event->venue) {
+            $totalIssued = (int) $event->ticketTypes->sum('quantity');
+            if ($totalIssued > $event->venue->capacity) {
+                return back()->with(
+                    'error',
+                    "Tổng số lượng vé phát hành ({$totalIssued} vé) vượt quá sức chứa của địa điểm '{$event->venue->name}' ({$event->venue->capacity} chỗ)."
+                );
+            }
+        }
+
+        $conflict = Event::findVenueScheduleConflict($event->venue_id, $event->start_time, $event->end_time, $event->id);
+        if ($conflict !== null) {
+            return back()->with(
+                'error',
+                "Địa điểm tổ chức đã bị trùng lịch với sự kiện '{$conflict->title}'. Vui lòng điều chỉnh lại thời gian hoặc địa điểm."
+            );
+        }
+
+        foreach ($event->ticketTypes as $ticketType) {
+            if ($ticketType->sale_end->gt($event->end_time)) {
+                return back()->with(
+                    'error',
+                    "Loại vé '{$ticketType->name}' có thời hạn kết thúc bán vượt quá thời gian kết thúc sự kiện."
+                );
+            }
+        }
+
         $event->status = EventStatus::PENDING;
+        $event->rejection_reason = null;
         $event->save();
 
         return back()->with('success', 'Đã gửi duyệt sự kiện thành công! Quản trị viên sẽ sớm xem xét và phê duyệt.');
+    }
+
+    public function withdraw(Event $event): RedirectResponse
+    {
+        $this->authorize('withdraw', $event);
+
+        $event->status = EventStatus::DRAFT;
+        $event->save();
+
+        return back()->with('success', 'Đã thu hồi yêu cầu gửi duyệt. Sự kiện đã quay về Bản nháp để bạn chỉnh sửa.');
     }
 }

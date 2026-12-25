@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Models\Category;
 use App\Models\Event;
+use App\Models\Order;
+use App\Models\OrderItem;
 use App\Models\TicketType;
 use App\Models\User;
 use App\Models\Venue;
@@ -15,6 +17,73 @@ use Tests\TestCase;
 class OrganizerTicketTypeTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_quantity_edit_rechecks_stock_after_another_customer_reserves_tickets(): void
+    {
+        $event = Event::factory()->published()->create();
+        $type = TicketType::factory()->create([
+            'event_id' => $event->id, 'quantity' => 100, 'sold' => 80,
+            'sale_start' => now()->subDay(), 'sale_end' => now()->addDay(),
+        ]);
+
+        // Simulate a reservation after route binding, before the update locks the row.
+        TicketType::retrieved(function (TicketType $bound) use ($type): void {
+            if ($bound->is($type) && $bound->sold === 80) {
+                TicketType::whereKey($type->id)->update(['sold' => 90]);
+            }
+        });
+
+        $this->actingAs($event->organizer)->put(route('organizer.ticket-types.update', $type), [
+            'name' => $type->name, 'price' => $type->price, 'zone' => $type->zone,
+            'quantity' => 85, 'max_per_order' => 5,
+            'sale_start' => $type->sale_start->toDateTimeString(),
+            'sale_end' => $type->sale_end->toDateTimeString(),
+        ])->assertSessionHasErrors('quantity');
+        $this->assertSame(100, $type->refresh()->quantity);
+        $this->assertSame(90, $type->sold);
+    }
+
+    public function test_proposed_venue_is_private_until_event_approval(): void
+    {
+        $organizer = User::factory()->organizer()->create();
+        $admin = User::factory()->admin()->create();
+        $data = [
+            'title' => 'Đêm nhạc',
+            'description' => 'Chương trình mùa hè',
+            'category_id' => Category::factory()->create()->id,
+            'start_time' => now()->addDays(10)->toDateTimeString(),
+            'end_time' => now()->addDays(11)->toDateTimeString(),
+            'venue_id' => 'new',
+            'proposal' => ['name' => 'Sân khấu mới', 'city' => 'Hà Nội', 'address' => '12 Phố Huế', 'capacity' => 100],
+        ];
+        $this->actingAs($organizer)->post(route('organizer.events.store'), ['proposal' => []] + $data)
+            ->assertSessionHasErrors('proposal');
+        $this->post(route('organizer.events.store'), $data)->assertSessionHasNoErrors();
+        $event = Event::sole();
+        $venue = $event->venue;
+        $this->assertFalse($venue->is_approved);
+        $this->get(route('organizer.events.create'))->assertOk()->assertDontSee($venue->name);
+        $this->post(route('organizer.events.store'), ['venue_id' => $venue->id] + $data)->assertSessionHasErrors('venue_id');
+        TicketType::factory()->create(['event_id' => $event->id, 'quantity' => 50, 'sale_end' => now()->addDays(9)]);
+        $this->post(route('organizer.events.submit', $event))->assertSessionHas('success');
+        $this->actingAs($admin)->get(route('admin.events.index'))->assertOk()->assertSee('Xem địa điểm đề xuất');
+        $this->get(route('admin.events.show', $event))->assertOk()->assertSee('Duyệt sự kiện và địa điểm mới');
+        $this->post(route('admin.events.reject', $event))->assertSessionHas('warning');
+        $this->assertFalse($venue->refresh()->is_approved);
+
+        $this->actingAs($organizer)->get(route('organizer.events.edit', $event))->assertOk()->assertSee($venue->name);
+        $data['proposal']['capacity'] = 49;
+        $this->put(route('organizer.events.update', $event), $data)->assertSessionHasErrors('venue_id');
+        $data['proposal']['capacity'] = 60;
+        $this->put(route('organizer.events.update', $event), $data)->assertSessionHasNoErrors();
+        $this->assertSame(60, $venue->refresh()->capacity);
+        $this->post(route('organizer.events.submit', $event))->assertSessionHas('success');
+        $this->actingAs($admin)->post(route('admin.events.approve', $event))->assertSessionHas('success');
+        $this->assertTrue($venue->refresh()->is_approved);
+        $this->actingAs($organizer)->get(route('organizer.events.create'))->assertSee($venue->name);
+        $this->put(route('organizer.events.update', $event), $data)->assertSessionHasErrors('venue_id');
+        $this->post(route('organizer.events.store'), $data)->assertSessionHasErrors('venue_id');
+    }
 
     public function test_create_form_contains_zone_and_description_inputs(): void
     {
@@ -239,6 +308,13 @@ class OrganizerTicketTypeTest extends TestCase
         $category = Category::factory()->create();
         $venue = Venue::factory()->create();
 
+        $bannerFile = extension_loaded('gd')
+            ? UploadedFile::fake()->image('banner.jpg', 600, 400)
+            : UploadedFile::fake()->createWithContent(
+                'banner.png',
+                (string) base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', true)
+            );
+
         $this->actingAs($organizer)->post(route('organizer.events.store'), [
             'title' => 'Sự Kiện Có Banner Test',
             'category_id' => $category->id,
@@ -246,7 +322,7 @@ class OrganizerTicketTypeTest extends TestCase
             'start_time' => now()->addDays(5)->format('Y-m-d H:i:s'),
             'end_time' => now()->addDays(5)->addHours(3)->format('Y-m-d H:i:s'),
             'description' => 'Mô tả sự kiện test banner.',
-            'banner' => UploadedFile::fake()->image('banner.jpg', 600, 400),
+            'banner' => $bannerFile,
         ])->assertRedirect();
 
         $event = Event::where('title', 'Sự Kiện Có Banner Test')->firstOrFail();
@@ -263,5 +339,150 @@ class OrganizerTicketTypeTest extends TestCase
 
         $event->forceDelete();
         Storage::disk('public')->assertMissing($bannerPath);
+    }
+
+    public function test_organizer_validations_enforce_venue_capacity_sale_window_schedule_overlap_and_withdraw(): void
+    {
+        $organizer = User::factory()->organizer()->create();
+        $category = Category::factory()->create();
+        $venue = Venue::factory()->create(['capacity' => 100]);
+
+        $startTime = now()->addDays(10)->startOfHour();
+        $endTime = $startTime->copy()->addHours(4);
+
+        $event = Event::factory()->draft()->create([
+            'organizer_id' => $organizer->id,
+            'category_id' => $category->id,
+            'venue_id' => $venue->id,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+        ]);
+
+        // 1. Reject ticket quantity exceeding venue capacity (120 > 100)
+        $this->actingAs($organizer)->post(route('organizer.events.ticket-types.store', $event), [
+            'name' => 'Vé Vượt Sức Chứa',
+            'price' => 100000,
+            'quantity' => 120,
+            'sale_start' => now()->format('Y-m-d H:i:s'),
+            'sale_end' => $startTime->format('Y-m-d H:i:s'),
+            'max_per_order' => 4,
+        ])->assertSessionHasErrors('quantity');
+
+        // 2. Reject sale_end after event end_time
+        $this->actingAs($organizer)->post(route('organizer.events.ticket-types.store', $event), [
+            'name' => 'Vé Sai Lịch Bán',
+            'price' => 100000,
+            'quantity' => 50,
+            'sale_start' => now()->format('Y-m-d H:i:s'),
+            'sale_end' => $endTime->copy()->addDay()->format('Y-m-d H:i:s'),
+            'max_per_order' => 4,
+        ])->assertSessionHasErrors('sale_end');
+
+        // 3. Valid ticket creation, submit to PENDING, check venue double-booking block, then withdraw back to DRAFT
+        $this->actingAs($organizer)->post(route('organizer.events.ticket-types.store', $event), [
+            'name' => 'Vé Hợp Lệ',
+            'price' => 49500,
+            'quantity' => 80,
+            'sale_start' => now()->format('Y-m-d H:i:s'),
+            'sale_end' => $startTime->format('Y-m-d H:i:s'),
+            'max_per_order' => 4,
+        ])->assertRedirect(route('organizer.events.show', $event));
+
+        $this->actingAs($organizer)->post(route('organizer.events.submit', $event))->assertSessionHas('success');
+        $this->assertTrue($event->fresh()->isPending());
+
+        // Overlapping event at the same venue & time is rejected
+        $this->actingAs($organizer)->post(route('organizer.events.store'), [
+            'title' => 'Sự Kiện Đụng Lịch Địa Điểm',
+            'category_id' => $category->id,
+            'venue_id' => $venue->id,
+            'start_time' => $startTime->copy()->addHour()->format('Y-m-d H:i:s'),
+            'end_time' => $endTime->copy()->addHour()->format('Y-m-d H:i:s'),
+            'description' => 'Trùng giờ hội trường.',
+        ])->assertSessionHasErrors('venue_id');
+
+        // Withdraw pending submission back to draft
+        $this->actingAs($organizer)->post(route('organizer.events.withdraw', $event))->assertSessionHas('success');
+        $this->assertTrue($event->fresh()->isDraft());
+    }
+
+    public function test_organizer_can_edit_sold_published_event_with_datetime_local_and_locks_core_fields(): void
+    {
+        $organizer = User::factory()->organizer()->create();
+        $category = Category::factory()->create();
+        $venue = Venue::factory()->create(['capacity' => 500]);
+
+        $startWithSeconds = now()->addDays(10)->setHour(19)->setMinute(30)->setSecond(45);
+        $endWithSeconds = $startWithSeconds->copy()->addHours(3);
+
+        $event = Event::factory()->published()->create([
+            'organizer_id' => $organizer->id,
+            'category_id' => $category->id,
+            'venue_id' => $venue->id,
+            'start_time' => $startWithSeconds,
+            'end_time' => $endWithSeconds,
+        ]);
+
+        $soldType = TicketType::factory()->create([
+            'event_id' => $event->id,
+            'name' => 'Vé VIP',
+            'zone' => 'Khu A',
+            'price' => 500000,
+            'quantity' => 100,
+            'sold' => 5,
+            'sale_start' => now()->subDay(),
+            'sale_end' => $startWithSeconds->copy()->subHour(),
+        ]);
+
+        // 1. Submitting HTML datetime-local (without :ss) succeeds when updating description
+        $this->actingAs($organizer)->put(route('organizer.events.update', $event), [
+            'title' => $event->title,
+            'category_id' => $category->id,
+            'venue_id' => $venue->id,
+            'start_time' => $startWithSeconds->format('Y-m-d\TH:i'),
+            'end_time' => $endWithSeconds->format('Y-m-d\TH:i'),
+            'description' => 'Mô tả đã cập nhật thành công.',
+        ])->assertRedirect(route('organizer.events.show', $event));
+
+        $this->assertSame('Mô tả đã cập nhật thành công.', $event->fresh()->description);
+
+        // 2. Shortening end_time on a sold published event is blocked
+        $this->actingAs($organizer)->put(route('organizer.events.update', $event), [
+            'title' => $event->title,
+            'category_id' => $category->id,
+            'venue_id' => $venue->id,
+            'start_time' => $startWithSeconds->format('Y-m-d\TH:i'),
+            'end_time' => $endWithSeconds->copy()->subHour()->format('Y-m-d\TH:i'),
+            'description' => 'Cố tình rút ngắn giờ kết thúc.',
+        ])->assertSessionHasErrors('end_time');
+
+        // 3. Changing zone on a sold ticket type is blocked
+        $this->actingAs($organizer)->put(route('organizer.ticket-types.update', $soldType), [
+            'name' => 'Vé VIP',
+            'zone' => 'Khán đài xa',
+            'price' => 500000,
+            'quantity' => 100,
+            'sale_start' => $soldType->sale_start->format('Y-m-d H:i:s'),
+            'sale_end' => $soldType->sale_end->format('Y-m-d H:i:s'),
+            'max_per_order' => 10,
+        ])->assertSessionHasErrors('zone');
+
+        // 4. Deleting a ticket type with sold = 0 but historical cancelled OrderItem flashes friendly error instead of 403
+        $cancelledHistoryType = TicketType::factory()->create([
+            'event_id' => $event->id,
+            'sold' => 0,
+        ]);
+        $cancelledOrder = Order::factory()->cancelled()->create();
+        OrderItem::factory()->create([
+            'order_id' => $cancelledOrder->id,
+            'ticket_type_id' => $cancelledHistoryType->id,
+            'quantity' => 1,
+        ]);
+
+        $this->actingAs($organizer)
+            ->from(route('organizer.events.show', $event))
+            ->delete(route('organizer.ticket-types.destroy', $cancelledHistoryType))
+            ->assertRedirect(route('organizer.events.show', $event))
+            ->assertSessionHas('error');
     }
 }

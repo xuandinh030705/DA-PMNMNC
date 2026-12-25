@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\Venue;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
@@ -79,9 +80,22 @@ class TicketboxEventSeeder extends Seeder
         $imageSourceDir = database_path('data/ticketbox/images');
 
         $created = 0;
-        $updated = 0;
+        $skipped = 0;
 
         foreach ($eventsData as $data) {
+            if (Event::withTrashed()->where('slug', $data['slug'])->exists()) {
+                $skipped++;
+
+                continue;
+            }
+
+            $bannerPath = $this->publishBanner($data, $imageSourceDir);
+            if ($bannerPath === null) {
+                $this->command?->warn('Bỏ qua sự kiện thiếu ảnh: '.$data['title']);
+
+                continue;
+            }
+
             $organizer = $this->seedOrganizer($data['organizer']);
             $venue = $this->seedVenue($data['venue'], $data['ticket_types']);
             $category = $categories[$data['category']] ?? reset($categories);
@@ -92,18 +106,8 @@ class TicketboxEventSeeder extends Seeder
                 $end = $start->copy()->addHours(2);
             }
 
-            $bannerPath = $this->publishBanner($data, $imageSourceDir);
-
-            $event = Event::withTrashed()->firstOrNew(['slug' => $data['slug']]);
-            $isNew = ! $event->exists;
-
-            if (! $isNew && ! $event->trashed() && $event->start_time?->isFuture()) {
-                // Sự kiện vẫn đang diễn ra: giữ nguyên lịch đã nạp trước đó.
-                $start = $event->start_time;
-                $end = $event->end_time ?? $end;
-            }
-
-            $event->fill([
+            $event = new Event([
+                'slug' => $data['slug'],
                 'organizer_id' => $organizer->id,
                 'category_id' => $category->id,
                 'venue_id' => $venue->id,
@@ -114,24 +118,19 @@ class TicketboxEventSeeder extends Seeder
                 'status' => EventStatus::PUBLISHED,
             ]);
 
-            if ($bannerPath !== null) {
-                $event->banner_path = $bannerPath;
-            }
+            $event->banner_path = $bannerPath;
 
-            if (! $isNew && $event->trashed()) {
-                $event->restore();
-            }
-
-            $event->save();
-            $isNew ? $created++ : $updated++;
-
-            $this->seedTicketTypes($event, $data['ticket_types'], $isNew);
+            DB::transaction(function () use ($event, $data): void {
+                $event->save();
+                $this->seedTicketTypes($event, $data['ticket_types']);
+            });
+            $created++;
         }
 
         $this->command?->info(sprintf(
-            'TicketboxEventSeeder: %d sự kiện mới, %d sự kiện cập nhật (nguồn: %s).',
+            'TicketboxEventSeeder: %d sự kiện mới, %d sự kiện đã có (nguồn: %s).',
             $created,
-            $updated,
+            $skipped,
             $payload['source'] ?? 'Ticketbox'
         ));
     }
@@ -201,14 +200,14 @@ class TicketboxEventSeeder extends Seeder
             $capacity = (int) collect($ticketTypes)->sum('quantity');
         }
 
-        return Venue::firstOrCreate(
-            ['name' => $venueData['name']],
-            [
-                'address' => $venueData['address'],
-                'city' => $venueData['city'],
-                'capacity' => max(1, $capacity),
-            ]
-        );
+        $venue = new Venue([
+            'name' => $venueData['name'],
+            'address' => $venueData['address'],
+            'city' => $venueData['city'],
+            'capacity' => max(1, $capacity),
+        ]);
+
+        return Venue::firstOrCreate(['approved_key' => $venue->identityKey()], $venue->toArray());
     }
 
     /**
@@ -229,8 +228,9 @@ class TicketboxEventSeeder extends Seeder
         }
 
         $target = $data['banner'];
-        if (! Storage::disk('public')->exists($target)) {
-            Storage::disk('public')->put($target, File::get($source));
+        $disk = Storage::disk('public');
+        if (! $disk->exists($target) && ! $disk->put($target, File::get($source))) {
+            return null;
         }
 
         return $target;
@@ -239,7 +239,7 @@ class TicketboxEventSeeder extends Seeder
     /**
      * @param  array<int, array<string, mixed>>  $tiers
      */
-    private function seedTicketTypes(Event $event, array $tiers, bool $isNew): void
+    private function seedTicketTypes(Event $event, array $tiers): void
     {
         $saleStart = $event->start_time->copy()->subDays(30)->max(now()->subDays(10));
         $saleEnd = $event->start_time->copy()->subHour();
@@ -250,21 +250,6 @@ class TicketboxEventSeeder extends Seeder
                 ->first();
 
             if ($existing) {
-                if ($isNew) {
-                    continue;
-                }
-
-                // Chỉ cập nhật giá/tồn kho khi vé chưa bán ra, tránh phá vỡ đơn hàng demo.
-                if ($existing->sold === 0) {
-                    $existing->update([
-                        'price' => $tier['price'],
-                        'quantity' => $tier['quantity'],
-                        'max_per_order' => $tier['max_per_order'],
-                        'sale_start' => $saleStart,
-                        'sale_end' => $saleEnd,
-                    ]);
-                }
-
                 continue;
             }
 

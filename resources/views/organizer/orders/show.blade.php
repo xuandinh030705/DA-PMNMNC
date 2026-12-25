@@ -28,9 +28,13 @@
                 <li><span class="text-muted">Email:</span> <strong class="text-dark">{{ $order->customer_email }}</strong></li>
                 <li><span class="text-muted">Số điện thoại:</span> <strong class="text-dark">{{ $order->customer_phone ?: 'Chưa cung cấp' }}</strong></li>
                 <li><span class="text-muted">Ngày đặt hàng:</span> <strong class="text-dark">{{ $order->created_at->format('H:i - d/m/Y') }}</strong></li>
-                @if ($order->isPaid())
+                @if ($order->isPaid() || $order->isRefunded())
                     <li><span class="text-muted">Thời điểm thanh toán:</span> <strong class="text-success">{{ $order->paid_at?->format('H:i - d/m/Y') }}</strong></li>
-                    <li><span class="text-muted">Hình thức:</span> <span class="badge bg-light text-dark border">{{ strtoupper($order->payment_method ?? 'MOCK') }}</span></li>
+                    <li><span class="text-muted">Hình thức:</span> <span class="badge bg-light text-dark border">{{ $order->paymentMethodLabel() }}</span></li>
+                    @if ((int) $order->refunded_amount > 0)
+                        <li><span class="text-muted">Đã hoàn tiền:</span> <strong class="text-danger">{{ number_format($order->refunded_amount, 0, ',', '.') }} đ</strong></li>
+                        <li><span class="text-muted">Doanh thu còn lại:</span> <strong class="text-primary">{{ number_format($order->netAmount(), 0, ',', '.') }} đ</strong></li>
+                    @endif
                 @elseif ($order->isPending())
                     <li><span class="text-muted">Hết hạn giữ chỗ:</span> <strong class="text-danger">{{ $order->expires_at?->format('H:i:s - d/m/Y') }}</strong></li>
                 @endif
@@ -98,7 +102,7 @@
             </div>
 
             <!-- Tickets generated -->
-            @if ($order->isPaid() && $order->tickets->count() > 0)
+            @if (($order->isPaid() || $order->isRefunded()) && $order->tickets->count() > 0)
                 <h6 class="fw-bold text-dark mb-3 pt-3 border-top"><i class="bi bi-qr-code me-2 text-primary"></i>Danh sách mã vé đã phát hành ({{ $order->tickets->count() }} vé)</h6>
                 <div class="row g-3">
                     @foreach ($order->tickets as $ticket)
@@ -142,7 +146,13 @@
                                     </div>
                                 @elseif ($ticket->isCancelled())
                                     <div class="mt-2 pt-2 border-top small text-danger">
-                                        <i class="bi bi-x-circle me-1"></i>Vé đã bị vô hiệu hóa, không còn giá trị check-in.
+                                        <div><i class="bi bi-x-circle me-1"></i>Vé đã bị vô hiệu hóa, không còn giá trị check-in.</div>
+                                        @if ($ticket->cancelled_at)
+                                            <div class="text-muted mt-1">Hủy lúc: <strong class="text-dark">{{ $ticket->cancelled_at->format('H:i - d/m/Y') }}</strong></div>
+                                        @endif
+                                        @if ($ticket->cancel_reason)
+                                            <div class="text-muted">Lý do: <span class="text-dark">{{ $ticket->cancel_reason }}</span></div>
+                                        @endif
                                     </div>
                                 @endif
                             </div>

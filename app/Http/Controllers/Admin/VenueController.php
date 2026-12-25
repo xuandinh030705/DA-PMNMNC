@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\VenueRequest;
 use App\Models\Venue;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\View\View;
 
@@ -12,19 +13,28 @@ class VenueController extends Controller
 {
     public function index(): View
     {
-        $venues = Venue::withCount('events')->latest()->paginate(10);
+        $venues = Venue::where('is_approved', true)->withCount('events')
+            ->withCount(['events as trashed_events_count' => fn ($q) => $q->onlyTrashed()])
+            ->latest()
+            ->paginate(10);
 
         return view('admin.venues.index', compact('venues'));
     }
 
     public function create(): View
     {
-        return view('admin.venues.create');
+        $suggestedCities = $this->suggestedCities();
+
+        return view('admin.venues.create', compact('suggestedCities'));
     }
 
     public function store(VenueRequest $request): RedirectResponse
     {
-        Venue::create($request->validated());
+        try {
+            Venue::create($request->validated());
+        } catch (UniqueConstraintViolationException) {
+            return back()->withInput()->withErrors(['name' => 'Địa điểm này đã có trong danh sách.']);
+        }
 
         return redirect()->route('admin.venues.index')
             ->with('success', 'Thêm địa điểm tổ chức mới thành công.');
@@ -32,12 +42,18 @@ class VenueController extends Controller
 
     public function edit(Venue $venue): View
     {
-        return view('admin.venues.edit', compact('venue'));
+        $suggestedCities = $this->suggestedCities();
+
+        return view('admin.venues.edit', compact('venue', 'suggestedCities'));
     }
 
     public function update(VenueRequest $request, Venue $venue): RedirectResponse
     {
-        $venue->update($request->validated());
+        try {
+            $venue->update($request->validated());
+        } catch (UniqueConstraintViolationException) {
+            return back()->withInput()->withErrors(['name' => 'Địa điểm này đã có trong danh sách.']);
+        }
 
         return redirect()->route('admin.venues.index')
             ->with('success', 'Cập nhật thông tin địa điểm thành công.');
@@ -50,12 +66,26 @@ class VenueController extends Controller
         }
 
         if ($venue->events()->withTrashed()->exists()) {
-            return back()->with('error', "Không thể xóa địa điểm '{$venue->name}' vì vẫn còn sự kiện đã xóa mềm đang tham chiếu trong hệ thống.");
+            return back()->with('error', "Không thể xóa địa điểm '{$venue->name}' vì vẫn còn sự kiện đã xóa mềm đang tham chiếu trong thùng rác. Hãy dọn thùng rác sự kiện trước.");
         }
 
         $venue->delete();
 
         return redirect()->route('admin.venues.index')
             ->with('success', 'Đã xóa địa điểm thành công.');
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function suggestedCities(): array
+    {
+        $defaults = ['Hà Nội', 'TP. Hồ Chí Minh', 'Đà Nẵng', 'Hải Phòng', 'Cần Thơ', 'Quảng Ninh', 'Khánh Hòa', 'Lâm Đồng', 'Thừa Thiên Huế'];
+        $existing = Venue::where('is_approved', true)->distinct()->pluck('city')->all();
+
+        $merged = array_values(array_unique(array_merge($defaults, $existing)));
+        sort($merged);
+
+        return $merged;
     }
 }

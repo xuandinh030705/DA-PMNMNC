@@ -20,6 +20,10 @@ class OrderPolicy
             return true;
         }
 
+        if ($order->customer_email && mb_strtolower($user->email) === mb_strtolower($order->customer_email)) {
+            return true;
+        }
+
         if ($user->isOrganizer()) {
             // Organizer can view if order has ticket types belonging to their events
             return $order->orderItems()->whereHas('ticketType.event', function ($query) use ($user) {
@@ -44,7 +48,16 @@ class OrderPolicy
      */
     public function cancel(User $user, Order $order): bool
     {
-        return $user->id === $order->user_id
-            && $order->isPending();
+        return $order->isPending()
+            && ($user->isAdmin() || $user->id === $order->user_id);
+    }
+
+    /**
+     * Determine whether the user can refund a paid order.
+     */
+    public function refund(User $user, Order $order): bool
+    {
+        return $user->isAdmin()
+            && $order->isPaid();
     }
 }

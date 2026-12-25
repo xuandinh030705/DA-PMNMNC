@@ -6,6 +6,7 @@ use App\Enums\EventStatus;
 use App\Enums\OrderStatus;
 use App\Enums\TicketStatus;
 use App\Enums\UserRole;
+use App\Mail\EventCancelledMail;
 use App\Models\Category;
 use App\Models\Event;
 use App\Models\Order;
@@ -14,7 +15,10 @@ use App\Models\Ticket;
 use App\Models\TicketType;
 use App\Models\User;
 use App\Models\Venue;
+use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class AdminManagementTest extends TestCase
@@ -151,20 +155,23 @@ class AdminManagementTest extends TestCase
             'order_item_id' => $otherPaidItem->id,
         ]);
 
+        Mail::fake();
+
         $response = $this->actingAs($admin)->post(route('admin.events.cancel', $event));
 
         $response->assertSessionHas('success');
         $this->assertSame(EventStatus::CANCELLED, $event->fresh()->status);
 
-        // Pending orders cancelled & reserved sold restored (7 - 2 - 1 = 4; 4 - 3 = 1)
+        // Pending orders cancelled & valid tickets cancelled -> sold reflects only non-refunded used tickets (7 - 3 pending - 3 valid = 1; 4 - 3 pending - 1 valid = 0)
         $this->assertSame(OrderStatus::CANCELLED, $pendingOrder1->fresh()->status);
         $this->assertSame(OrderStatus::CANCELLED, $pendingOrder2->fresh()->status);
-        $this->assertSame(4, $vipType->fresh()->sold);
-        $this->assertSame(1, $standardType->fresh()->sold);
+        $this->assertSame(1, $vipType->fresh()->sold);
+        $this->assertSame(0, $standardType->fresh()->sold);
 
-        // Paid & already-cancelled orders preserve status
+        // The payment remains recorded until manual confirmation.
         $this->assertSame(OrderStatus::PAID, $paidOrder->fresh()->status);
         $this->assertSame(OrderStatus::CANCELLED, $alreadyCancelledOrder->fresh()->status);
+        Mail::assertSent(EventCancelledMail::class);
 
         // Valid tickets cancelled; used ticket preserved intact
         foreach ($validTickets as $ticket) {
@@ -442,5 +449,150 @@ class AdminManagementTest extends TestCase
         $topEvents = $response->viewData('topEvents');
         $this->assertSame($topSellingEvent->id, $topEvents->first()->id);
         $this->assertSame(1, $topEvents->search(fn (Event $item): bool => $item->id === $eventWithoutTiers->id));
+    }
+
+    public function test_admin_reject_reason_trash_purge_and_organizer_lock_protection(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $organizer = User::factory()->organizer()->create(['is_active' => true]);
+        $category = Category::factory()->create();
+        $venue = Venue::factory()->create();
+
+        // 1. Draft event cannot be cancelled by Admin
+        $draftEvent = Event::factory()->draft()->create([
+            'organizer_id' => $organizer->id,
+            'category_id' => $category->id,
+            'venue_id' => $venue->id,
+        ]);
+        $this->actingAs($admin)->post(route('admin.events.cancel', $draftEvent))->assertForbidden();
+
+        // 2. Rejecting pending event saves rejection_reason
+        $pendingEvent = Event::factory()->pending()->create(['organizer_id' => $organizer->id]);
+        $this->actingAs($admin)->post(route('admin.events.reject', $pendingEvent), [
+            'rejection_reason' => 'Ảnh banner chưa rõ nét.',
+        ])->assertSessionHas('warning');
+        $this->assertSame('Ảnh banner chưa rõ nét.', $pendingEvent->fresh()->rejection_reason);
+
+        // 3. Cannot lock or demote Organizer while they have active PUBLISHED events
+        $publishedEvent = Event::factory()->published()->create(['organizer_id' => $organizer->id]);
+        $this->actingAs($admin)->post(route('admin.users.toggle', $organizer))->assertSessionHas('error');
+        $this->assertTrue($organizer->fresh()->is_active);
+
+        $this->actingAs($admin)->post(route('admin.events.cancel', $publishedEvent))->assertSessionHas('success');
+        $this->actingAs($admin)->post(route('admin.users.toggle', $organizer))->assertSessionHas('success');
+        $this->assertFalse($organizer->fresh()->is_active);
+
+        // 4. Purging soft-deleted event from Trash unlocks deleting Category & Venue
+        $draftEvent->delete();
+        $pendingEvent->forceDelete();
+        $publishedEvent->forceDelete();
+
+        $this->actingAs($admin)->delete(route('admin.categories.destroy', $category))->assertSessionHas('error');
+        $this->actingAs($admin)->delete(route('admin.events.empty-trash'))->assertRedirect(route('admin.events.index'));
+        $this->actingAs($admin)->delete(route('admin.categories.destroy', $category))->assertSessionHas('success');
+        $this->actingAs($admin)->delete(route('admin.venues.destroy', $venue))->assertSessionHas('success');
+    }
+
+    public function test_duplicate_venue_proposals_cannot_both_be_approved(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $first = Venue::factory()->create(['name' => 'Nhà hát', 'address' => '01 Tràng Tiền', 'city' => 'Hà Nội', 'is_approved' => false]);
+        $second = Venue::factory()->create(['name' => ' NHÀ   HÁT ', 'address' => 'Số 1 Tràng Tiền', 'city' => 'TP. Hà Nội', 'is_approved' => false]);
+        $event = Event::factory()->pending()->create(['venue_id' => $first->id]);
+        $other = Event::factory()->pending()->create(['venue_id' => $second->id]);
+        $this->actingAs($admin)->post(route('admin.events.approve', $event))->assertSessionHas('success');
+        $this->get(route('admin.events.show', $other))->assertSee('Cùng địa chỉ');
+        $this->post(route('admin.events.approve', $other))->assertSessionHas('error');
+        $this->assertTrue($other->refresh()->isPending());
+        $this->assertFalse($second->refresh()->is_approved);
+    }
+
+    public function test_full_database_seeder_executes_cleanly(): void
+    {
+        Storage::fake('public');
+
+        $this->seed(DatabaseSeeder::class);
+        $orderCountAfterFirstSeed = Order::count();
+
+        $cancelled = Event::firstOrFail();
+        $cancelled->update(['status' => EventStatus::CANCELLED, 'title' => 'Đã hủy theo yêu cầu']);
+        $trashed = Event::whereKeyNot($cancelled->id)->firstOrFail();
+        $trashed->delete();
+
+        // Running seeder a second time is idempotent
+        $this->seed(DatabaseSeeder::class);
+
+        $expectedEventsCount = count(json_decode((string) file_get_contents(database_path('data/ticketbox/events.json')), true)['events'] ?? []);
+        $this->assertDatabaseCount('events', $expectedEventsCount);
+        $this->assertTrue($cancelled->refresh()->isCancelled());
+        $this->assertSame('Đã hủy theo yêu cầu', $cancelled->title);
+        $this->assertSoftDeleted($trashed);
+        foreach (Event::all() as $event) {
+            $this->assertNotEmpty($event->banner_path);
+            Storage::disk('public')->assertExists($event->banner_path);
+        }
+        $this->assertGreaterThan(0, Ticket::count());
+        $this->assertSame($orderCountAfterFirstSeed, Order::count());
+    }
+
+    public function test_admin_approve_detects_published_conflict_behind_pending_and_protects_order_history_on_force_delete(): void
+    {
+        $admin = User::factory()->admin()->create();
+        $venue = Venue::factory()->create(['capacity' => 500]);
+        $start = now()->addDays(12)->setHour(19)->setMinute(0)->setSecond(0);
+        $end = $start->copy()->addHours(3);
+
+        // Event 1 (smaller ID) is PENDING; Event 2 (larger ID) is PUBLISHED at the same venue & time
+        Event::factory()->pending()->create([
+            'venue_id' => $venue->id,
+            'start_time' => $start,
+            'end_time' => $end,
+        ]);
+        Event::factory()->published()->create([
+            'venue_id' => $venue->id,
+            'start_time' => $start,
+            'end_time' => $end,
+        ]);
+        $candidateEvent = Event::factory()->pending()->create([
+            'venue_id' => $venue->id,
+            'start_time' => $start->copy()->addMinutes(30),
+            'end_time' => $end,
+        ]);
+
+        $this->actingAs($admin)
+            ->post(route('admin.events.approve', $candidateEvent))
+            ->assertSessionHas('error');
+        $this->assertSame(EventStatus::PENDING, $candidateEvent->fresh()->status);
+
+        // Free 0 VND order becomes CANCELLED (not REFUNDED) when event is cancelled, and forceDelete is blocked if order history exists
+        $eventWithFreeOrder = Event::factory()->published()->create();
+        $freeType = TicketType::factory()->create([
+            'event_id' => $eventWithFreeOrder->id,
+            'price' => 0,
+            'sold' => 1,
+        ]);
+        $freeOrder = Order::factory()->paid()->create([
+            'total_amount' => 0,
+            'payment_method' => 'free',
+        ]);
+        $freeItem = OrderItem::factory()->create([
+            'order_id' => $freeOrder->id,
+            'ticket_type_id' => $freeType->id,
+            'quantity' => 1,
+            'unit_price' => 0,
+            'subtotal' => 0,
+        ]);
+        Ticket::factory()->valid()->create(['order_item_id' => $freeItem->id]);
+
+        Mail::fake();
+        $this->actingAs($admin)->post(route('admin.events.cancel', $eventWithFreeOrder))->assertSessionHas('success');
+        $this->assertSame(OrderStatus::CANCELLED, $freeOrder->fresh()->status);
+
+        $eventWithFreeOrder->delete();
+        $this->actingAs($admin)
+            ->delete(route('admin.events.force-destroy', $eventWithFreeOrder->id))
+            ->assertSessionHas('error');
+        $this->assertDatabaseHas('events', ['id' => $eventWithFreeOrder->id]);
+        $this->assertDatabaseHas('order_items', ['id' => $freeItem->id]);
     }
 }

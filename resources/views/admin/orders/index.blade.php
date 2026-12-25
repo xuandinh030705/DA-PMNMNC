@@ -20,7 +20,9 @@
                     <select class="form-select" name="status" onchange="this.form.submit()">
                         <option value="">Tất cả trạng thái đơn hàng</option>
                         <option value="pending" {{ request('status') === 'pending' ? 'selected' : '' }}>Chờ thanh toán (Pending)</option>
+                        <option value="awaiting_refund" @selected(request('status') === 'awaiting_refund')>Chờ hoàn tiền</option>
                         <option value="paid" {{ request('status') === 'paid' ? 'selected' : '' }}>Đã thanh toán (Paid)</option>
+                        <option value="refunded" {{ request('status') === 'refunded' ? 'selected' : '' }}>Đã hoàn tiền (Refunded)</option>
                         <option value="cancelled" {{ request('status') === 'cancelled' ? 'selected' : '' }}>Đã hủy (Cancelled)</option>
                     </select>
                 </div>
@@ -66,15 +68,24 @@
                                     <div class="text-truncate" style="max-width: 220px;">
                                         {{ $firstEvent?->title ?? 'N/A' }}
                                     </div>
-                                    <small class="text-muted">{{ $firstEvent?->venue->city }}</small>
+                                    <small class="text-muted">{{ $firstEvent?->venue?->city }}</small>
                                 </td>
                                 <td class="fw-bold text-dark">
                                     {{ number_format($order->total_amount, 0, ',', '.') }} đ
+                                    @if ((int) $order->refunded_amount > 0)
+                                        <div class="small text-info-emphasis fw-normal">Đã hoàn: {{ number_format($order->refunded_amount, 0, ',', '.') }} đ</div>
+                                    @endif
                                 </td>
                                 <td>
+                                    @if ($order->pending_refunds_count)
+                                        <span class="badge text-bg-warning">{{ $order->pending_refunds_count }} khoản chờ hoàn</span>
+                                    @endif
                                     <span class="badge {{ $order->statusBadgeClass() }} px-2 py-1">
                                         {{ $order->statusLabel() }}
                                     </span>
+                                    @if ($order->isPartiallyRefunded())
+                                        <span class="badge bg-info-subtle text-info-emphasis border ms-1">Hoàn một phần</span>
+                                    @endif
                                 </td>
                                 <td class="small text-muted">
                                     {{ $order->created_at->format('H:i - d/m/Y') }}
